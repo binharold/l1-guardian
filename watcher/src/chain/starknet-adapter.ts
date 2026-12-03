@@ -62,7 +62,7 @@ export class StarknetVaultAdapter implements ChainAdapter {
     const head = await this.provider.getBlockNumber();
     const from = cursor ? cursor.lastBlock + 1 : (this.startBlock ?? head);
     if (from > head) {
-      return { events: [], cursor: cursor ?? { lastBlock: head }, caughtUp: true };
+      return { events: [], cursor: { lastBlock: from - 1 }, caughtUp: true };
     }
     const to = Math.min(head, from + this.maxBlockRange - 1);
 

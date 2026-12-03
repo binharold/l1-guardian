@@ -147,6 +147,25 @@ describe('StarknetVaultAdapter', () => {
     assert.deepEqual((await a.fetchEvents(null)).cursor, { lastBlock: 120 });
   });
 
+  it('preserves a configured future start block across polling rounds', async () => {
+    const a = adapter({ startBlock: 125 });
+    let filter: Record<string, unknown> | undefined;
+    handlers.set('starknet_getEvents', (params) => {
+      filter = params.filter as Record<string, unknown>;
+      return { events: [] };
+    });
+
+    try {
+      const initial = await a.fetchEvents(null);
+      assert.equal(initial.caughtUp, true);
+      handlers.set('starknet_blockNumber', () => 126);
+      await a.fetchEvents(initial.cursor);
+      assert.deepEqual(filter?.from_block, { block_number: 125 });
+    } finally {
+      handlers.set('starknet_blockNumber', () => 120);
+    }
+  });
+
   it('reads settings, requests and balances through the vault views', async () => {
     onCall(VAULT_ADDRESS, 'get_owner', () => [OWNER]);
     onCall(VAULT_ADDRESS, 'get_guardian', () => ['0x0']);
