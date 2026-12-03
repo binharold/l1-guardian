@@ -721,21 +721,20 @@ input[type='range'] {
 .tg-bubble {
   background: var(--bg-specimen-card);
   border-radius: var(--radius-md);
-  padding: 16px 18px;
-  font-size: 0.87rem;
-  line-height: 1.55;
-  white-space: pre-wrap;
+  padding: 15px 17px;
+  font-size: 0.86rem;
+  line-height: 1.5;
   word-break: break-word;
 }
 
 .tg-bubble .tg-head {
   font-weight: 700;
-  font-size: 0.94rem;
-  margin-bottom: 10px;
+  font-size: 0.93rem;
+  margin-bottom: 8px;
 }
 
 .tg-bubble .tg-kv {
-  margin-bottom: 2px;
+  margin-bottom: 3px;
 }
 
 .tg-bubble .tg-kv strong {
