@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { ZERO_ADDRESS } from '../src/chain/encoding.js';
 import { silentLogger } from '../src/log.js';
 import {
   escapeHtml,
   renderManualCancel,
   renderSecurityAlert,
+  renderStatus,
   renderTransferAlert,
   toPlainText,
   type TransferAlertView,
@@ -187,6 +189,10 @@ describe('callback data and authorization', () => {
     });
     const ok = authorizeCommand(message('/status@l1_guardian_bot'), CHAT);
     assert.ok(ok.ok && ok.command === 'status');
+    const history = authorizeCommand(message('/history'), CHAT);
+    assert.ok(history.ok && history.command === 'history');
+    const alerts = authorizeCommand(message('/alerts'), CHAT);
+    assert.ok(alerts.ok && alerts.command === 'alerts');
     const start = authorizeCommand(message('/start'), CHAT);
     assert.ok(start.ok && start.command === 'help');
     assert.deepEqual(authorizeCommand(message('/status', 7), CHAT), { ok: false, reason: 'wrong-chat' });
@@ -311,5 +317,53 @@ describe('telegram long polling', () => {
     assert.equal(getUpdates?.body.offset, 100);
     const rejected = api.requests.find((r) => r.method === 'answerCallbackQuery');
     assert.deepEqual(rejected?.body, { callback_query_id: 'cb-100', text: 'Not authorized.' });
+  });
+
+  it('aborts an in-flight long poll immediately on shutdown signal', async () => {
+    let sawSignal: AbortSignal | undefined;
+    const client = new TelegramClient(TOKEN, {
+      fetch: ((_url, init) => {
+        sawSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          sawSignal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+        });
+      }) as typeof fetch,
+      apiBase: 'https://bot.test',
+    });
+    const poller = new TelegramPoller(
+      client,
+      CHAT,
+      { onCallback: async () => {}, onCommand: async () => {} },
+      { log: silentLogger, timeoutSeconds: 30 },
+    );
+    const controller = new AbortController();
+    const running = poller.run(controller.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    controller.abort();
+    await running;
+    assert.equal(sawSignal?.aborted, true);
+  });
+
+  it('caps pending transfers in /status and labels zero-address guardian removal clearly', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...view, alertId: `tx-${i + 1}`, requestId: String(i + 1) }));
+    const out = renderStatus(
+      {
+        vault: VAULT_ADDRESS,
+        delay: 3_600,
+        guardian: VAULT_ADDRESS,
+        guardianActive: true,
+        pendingDelay: null,
+        pendingGuardian: { value: ZERO_ADDRESS, readyAt: ctx.now + 3_600 },
+        guardianEscape: { value: ZERO_ADDRESS, readyAt: ctx.now + 86_400 },
+        transfers: many,
+        stale: false,
+      },
+      ctx,
+    );
+    const text = toPlainText(out.html);
+    assert.match(text, /Guardian change → none \(remove guardian\)/);
+    assert.match(text, /Guardian escape → none \(remove guardian\)/);
+    assert.match(text, /…and 5 more pending transfer\(s\)\./);
+    assert.ok(out.html.length < 4_096);
   });
 });

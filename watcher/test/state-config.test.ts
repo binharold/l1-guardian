@@ -43,6 +43,15 @@ describe('state store', () => {
     await assert.rejects(new JsonStateStore(path).load(VAULT_ADDRESS), /belongs to vault/);
     await writeFile(path, JSON.stringify({ version: 1, vault: VAULT_ADDRESS }));
     await assert.rejects(new JsonStateStore(path).load(VAULT_ADDRESS), /missing fields/);
+    await writeFile(
+      path,
+      JSON.stringify({ ...emptyState(VAULT_ADDRESS), history: { ...emptyState(VAULT_ADDRESS).history, pastAmounts: null } }),
+    );
+    await assert.rejects(new JsonStateStore(path).load(VAULT_ADDRESS), /missing fields/);
+    await writeFile(path, JSON.stringify({ ...emptyState(VAULT_ADDRESS), alerts: [] }));
+    await assert.rejects(new JsonStateStore(path).load(VAULT_ADDRESS), /missing fields/);
+    await writeFile(path, JSON.stringify({ ...emptyState(VAULT_ADDRESS), cursor: { lastBlock: -1 } }));
+    await assert.rejects(new JsonStateStore(path).load(VAULT_ADDRESS), /missing fields/);
   });
 
   it('learns recipients only from executions and bounds its lists', () => {
@@ -71,6 +80,7 @@ describe('config', () => {
     assert.equal(config.autoCancel.threshold, DEFAULT_RISK_THRESHOLD);
     assert.equal(config.guardian, undefined);
     assert.equal(config.anthropicApiKey, undefined);
+    assert.equal(config.anthropicModel, undefined);
     assert.equal(config.timeZone, 'UTC');
     assert.equal(config.language, 'tr');
     assert.deepEqual(config.activeHours, { start: 7, end: 23 });
@@ -82,6 +92,7 @@ describe('config', () => {
     assert.throws(() => loadConfig({ ...base, VAULT_ADDRESS: '' }), /VAULT_ADDRESS is required/);
     assert.throws(() => loadConfig({ ...base, TELEGRAM_CHAT_ID: '@me' }), ConfigError);
     assert.throws(() => loadConfig({ ...base, STARKNET_RPC_URL: 'ftp://x' }), ConfigError);
+    assert.throws(() => loadConfig({ ...base, STARKNET_RPC_URL: 'https://:bad-url' }), ConfigError);
   });
 
   it('refuses auto-cancel without a guardian key', () => {
@@ -96,21 +107,27 @@ describe('config', () => {
     assert.deepEqual(config.autoCancel, { enabled: true, threshold: 60 });
   });
 
-  it('validates guardian keys, time zones and hours', () => {
+  it('validates guardian keys, time zones, hours and optional model', () => {
     assert.throws(() => loadConfig({ ...base, GUARDIAN_PRIVATE_KEY: '0x1' }), /GUARDIAN_ADDRESS is not/);
+    assert.throws(() => loadConfig({ ...base, GUARDIAN_ADDRESS: '0x0', GUARDIAN_PRIVATE_KEY: '0x1234' }), /must not be zero/);
+    assert.throws(() => loadConfig({ ...base, GUARDIAN_ADDRESS: '0x1', GUARDIAN_PRIVATE_KEY: '0x0' }), /must not be zero/);
     assert.throws(() => loadConfig({ ...base, GUARDIAN_ADDRESS: '0x1', GUARDIAN_PRIVATE_KEY: 'seed words here' }), ConfigError);
     assert.throws(() => loadConfig({ ...base, USER_TZ: 'Mars/Olympus' }), /IANA/);
     assert.throws(() => loadConfig({ ...base, ACTIVE_HOURS: '7am-11pm' }), /ACTIVE_HOURS/);
     assert.throws(() => loadConfig({ ...base, RISK_THRESHOLD: '0' }), /RISK_THRESHOLD/);
+    assert.throws(() => loadConfig({ ...base, ANTHROPIC_MODEL: 'bad model!' }), /ANTHROPIC_MODEL/);
+    assert.equal(loadConfig({ ...base, ANTHROPIC_MODEL: 'claude-opus-5-5' }).anthropicModel, 'claude-opus-5-5');
     assert.deepEqual(loadConfig({ ...base, ACTIVE_HOURS: '22-6' }).activeHours, { start: 22, end: 6 });
     assert.deepEqual(loadConfig({ ...base, ACTIVE_HOURS: '0-24' }).activeHours, { start: 0, end: 0 });
   });
 
-  it('keeps secrets out of summaries and logs', () => {
+  it('keeps secrets out of summaries and logs, including path/query/case/encoded variants', () => {
+    const rpcWithQuery = 'https://user:basic-pass-99@starknet-sepolia.example/rpc/v0_10/SECRET-API-KEY-123?token=QUERY-SECRET-456';
     const config = loadConfig({
       ...base,
+      STARKNET_RPC_URL: rpcWithQuery,
       GUARDIAN_ADDRESS: '0x6a2d1a4',
-      GUARDIAN_PRIVATE_KEY: '0x1234abcd5678',
+      GUARDIAN_PRIVATE_KEY: '0x001234ABCD5678',
       ANTHROPIC_API_KEY: 'sk-ant-test-key-000',
     });
     const summary = JSON.stringify(describeConfig(config));
@@ -118,12 +135,19 @@ describe('config', () => {
 
     const lines: string[] = [];
     const log = createLogger({ secrets: secretsOf(config), sink: (line) => lines.push(line) });
-    log.error('rpc failed', { error: `request to ${base.STARKNET_RPC_URL} failed` });
-    log.info(`token ${base.TELEGRAM_BOT_TOKEN} key 0x1234abcd5678 sk-ant-test-key-000`);
+    log.error('rpc failed', {
+      error: `request to ${rpcWithQuery} failed on path /rpc/v0_10/SECRET-API-KEY-123?token=QUERY-SECRET-456 with pass basic-pass-99`,
+    });
+    log.info(
+      `token ${base.TELEGRAM_BOT_TOKEN} encoded ${encodeURIComponent(base.TELEGRAM_BOT_TOKEN)} key 0x1234abcd5678 sk-ant-test-key-000`,
+    );
     const output = lines.join('\n');
     assert.ok(!output.includes('SECRET-API-KEY-123'));
+    assert.ok(!output.includes('QUERY-SECRET-456'));
+    assert.ok(!output.includes('basic-pass-99'));
     assert.ok(!output.includes(base.TELEGRAM_BOT_TOKEN));
-    assert.ok(!output.includes('0x1234abcd5678'));
+    assert.ok(!output.includes(encodeURIComponent(base.TELEGRAM_BOT_TOKEN)));
+    assert.ok(!output.toLowerCase().includes('1234abcd5678'));
     assert.ok(!output.includes('sk-ant-test-key-000'));
     assert.ok(output.includes('https://starknet-sepolia.example/[redacted]'));
     assert.equal(redact('abc', ['abc']), 'abc', 'too-short values are not treated as secrets');

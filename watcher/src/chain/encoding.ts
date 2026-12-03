@@ -97,8 +97,13 @@ function feltToBytes(felt: string, length: number): Buffer {
   return Buffer.from(hex, 'hex');
 }
 
+export const MAX_TOKEN_DECIMALS = 77;
+
 /** Formats a token amount with `decimals`, e.g. 1234500000000000000n, 18 → "1.2345". */
 export function formatUnits(amount: bigint, decimals: number): string {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > MAX_TOKEN_DECIMALS) {
+    throw new RangeError(`decimals must be an integer between 0 and ${MAX_TOKEN_DECIMALS}`);
+  }
   if (decimals === 0) return groupThousands(amount.toString());
   const negative = amount < 0n;
   const abs = negative ? -amount : amount;

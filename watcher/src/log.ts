@@ -45,16 +45,44 @@ export const silentLogger: Logger = { debug() {}, info() {}, warn() {}, error() 
 
 /**
  * Replaces each secret with `[redacted]`. For a URL secret (RPC providers often put the API key in
- * the path) the origin stays readable and everything after it is hidden.
+ * the path or query) the origin stays readable and everything after it — as well as standalone
+ * path/query/password fragments — is hidden. Hex secrets are matched case-insensitively and in
+ * both padded and unpadded forms.
  */
 export function redact(text: string, secrets: readonly string[]): string {
   let out = text;
   for (const secret of secrets) {
     if (secret.length < 6) continue;
-    const origin = urlOrigin(secret);
-    const replacement = origin ? `${origin}/[redacted]` : '[redacted]';
-    for (const variant of new Set([secret, secret.replace(/\/+$/, '')])) {
-      if (variant.length >= 6) out = out.split(variant).join(replacement);
+    const parsed = parseHttpUrl(secret);
+    if (parsed) {
+      const replacement = `${parsed.origin}/[redacted]`;
+      for (const variant of new Set([secret, secret.replace(/\/+$/, ''), parsed.href, parsed.href.replace(/\/+$/, '')])) {
+        if (variant.length >= 6) out = out.split(variant).join(replacement);
+      }
+      if (parsed.password.length >= 4) {
+        out = replaceExactAndEncoded(out, parsed.password, '[redacted]');
+      }
+      const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+      if (pathAndQuery.length >= 8 && pathAndQuery !== '/') {
+        out = out.split(pathAndQuery).join('/[redacted]');
+      }
+      for (const value of parsed.searchParams.values()) {
+        if (value.length >= 6) out = replaceExactAndEncoded(out, value, '[redacted]');
+      }
+      for (const segment of parsed.pathname.split('/')) {
+        if (segment.length >= 16) out = replaceExactAndEncoded(out, segment, '[redacted]');
+      }
+      continue;
+    }
+
+    out = replaceExactAndEncoded(out, secret, '[redacted]');
+    if (/^0x[0-9a-fA-F]{6,64}$/.test(secret)) {
+      const unpadded = `0x${BigInt(secret).toString(16)}`;
+      for (const hex of new Set([secret, unpadded])) {
+        if (hex.length >= 6) {
+          out = out.replace(new RegExp(escapeRegex(hex), 'gi'), '[redacted]');
+        }
+      }
     }
   }
   return out;
@@ -66,13 +94,24 @@ export function errorMessage(error: unknown, secrets: readonly string[] = []): s
   return redact(text, secrets).slice(0, 300);
 }
 
-function urlOrigin(value: string): string | null {
+function parseHttpUrl(value: string): URL | null {
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:' ? url.origin : null;
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
   } catch {
     return null;
   }
+}
+
+function replaceExactAndEncoded(text: string, secret: string, replacement: string): string {
+  let out = text.split(secret).join(replacement);
+  const encoded = encodeURIComponent(secret);
+  if (encoded !== secret && encoded.length >= 6) out = out.split(encoded).join(replacement);
+  return out;
+}
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function safeJson(fields: LogFields): string {

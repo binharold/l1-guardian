@@ -4,7 +4,7 @@
  * watcher at startup with a clear message.
  */
 import type { KeyObject } from 'node:crypto';
-import { isAddress, isZeroAddress, normalizeAddress } from './chain/encoding.js';
+import { isAddress, isZeroAddress, normalizeAddress, toFelt } from './chain/encoding.js';
 import { parseTrustedTeams } from './alerts/feed.js';
 import type { LogLevel } from './log.js';
 import type { AutoCancelPolicy } from './policy/auto-cancel.js';
@@ -23,6 +23,7 @@ export interface WatcherConfig {
   guardian: { address: Address; privateKey: string } | undefined;
   telegram: { botToken: string; chatId: string };
   anthropicApiKey: string | undefined;
+  anthropicModel: string | undefined;
   autoCancel: AutoCancelPolicy;
   timeZone: string;
   activeHours: ActiveHours;
@@ -61,7 +62,7 @@ export function loadConfig(env: Env): WatcherConfig {
   };
 
   const rpcUrl = required('STARKNET_RPC_URL');
-  if (!/^https?:\/\/\S+$/.test(rpcUrl)) throw new ConfigError('STARKNET_RPC_URL must be an http(s) URL');
+  validateUrl('STARKNET_RPC_URL', rpcUrl, ['http:', 'https:']);
 
   const vaultAddress = address('VAULT_ADDRESS', required('VAULT_ADDRESS'));
   if (isZeroAddress(vaultAddress)) throw new ConfigError('VAULT_ADDRESS is zero: set the address of your deployed vault');
@@ -72,7 +73,15 @@ export function loadConfig(env: Env): WatcherConfig {
   if (guardianKey !== undefined) {
     if (guardianAddress === undefined) throw new ConfigError('GUARDIAN_PRIVATE_KEY is set but GUARDIAN_ADDRESS is not');
     if (!/^0x[0-9a-fA-F]{1,64}$/.test(guardianKey)) throw new ConfigError('GUARDIAN_PRIVATE_KEY must be a 0x-prefixed hex key');
+    let parsedKey: bigint;
+    try {
+      parsedKey = toFelt(guardianKey);
+    } catch {
+      throw new ConfigError('GUARDIAN_PRIVATE_KEY is outside the Stark field range');
+    }
+    if (parsedKey === 0n) throw new ConfigError('GUARDIAN_PRIVATE_KEY must not be zero');
     guardian = { address: address('GUARDIAN_ADDRESS', guardianAddress), privateKey: guardianKey };
+    if (isZeroAddress(guardian.address)) throw new ConfigError('GUARDIAN_ADDRESS must not be zero');
     if (guardian.address === vaultAddress) throw new ConfigError('GUARDIAN_ADDRESS must not be the vault itself');
   } else if (guardianAddress !== undefined) {
     warnings.push('GUARDIAN_ADDRESS is set without GUARDIAN_PRIVATE_KEY: cancels will show manual instructions');
@@ -114,16 +123,29 @@ export function loadConfig(env: Env): WatcherConfig {
   }
 
   const cancelUrlTemplate = get('CANCEL_URL_TEMPLATE');
-  if (cancelUrlTemplate !== undefined && !/^https:\/\/\S+$/.test(cancelUrlTemplate)) {
-    throw new ConfigError('CANCEL_URL_TEMPLATE must be an https URL');
+  if (cancelUrlTemplate !== undefined) {
+    if (/\s/.test(cancelUrlTemplate)) throw new ConfigError('CANCEL_URL_TEMPLATE must be an https URL');
+    validateUrl(
+      'CANCEL_URL_TEMPLATE',
+      cancelUrlTemplate.replaceAll('{vault}', '0x0').replaceAll('{id}', '1').replaceAll('{function}', 'cancel'),
+      ['https:'],
+    );
   }
   const explorerTxUrlTemplate = get('EXPLORER_TX_URL_TEMPLATE');
-  if (explorerTxUrlTemplate !== undefined && !/^https:\/\/\S*\{tx\}\S*$/.test(explorerTxUrlTemplate)) {
-    throw new ConfigError('EXPLORER_TX_URL_TEMPLATE must be an https URL containing {tx}');
+  if (explorerTxUrlTemplate !== undefined) {
+    if (/\s/.test(explorerTxUrlTemplate) || !explorerTxUrlTemplate.includes('{tx}')) {
+      throw new ConfigError('EXPLORER_TX_URL_TEMPLATE must be an https URL containing {tx}');
+    }
+    validateUrl('EXPLORER_TX_URL_TEMPLATE', explorerTxUrlTemplate.replaceAll('{tx}', '0x0'), ['https:']);
   }
 
   const logLevel = get('LOG_LEVEL') ?? 'info';
   if (!['debug', 'info', 'warn', 'error'].includes(logLevel)) throw new ConfigError('LOG_LEVEL must be debug, info, warn or error');
+
+  const anthropicModel = get('ANTHROPIC_MODEL');
+  if (anthropicModel !== undefined && !/^[A-Za-z0-9._:-]{3,80}$/.test(anthropicModel)) {
+    throw new ConfigError('ANTHROPIC_MODEL contains invalid characters');
+  }
 
   const startBlockRaw = get('START_BLOCK');
   return {
@@ -136,6 +158,7 @@ export function loadConfig(env: Env): WatcherConfig {
     guardian,
     telegram: { botToken, chatId },
     anthropicApiKey: get('ANTHROPIC_API_KEY'),
+    anthropicModel,
     autoCancel: { enabled: autoCancelEnabled, threshold },
     timeZone,
     activeHours: hours(get('ACTIVE_HOURS') ?? '07-23'),
@@ -164,7 +187,7 @@ export function describeConfig(config: WatcherConfig): Record<string, unknown> {
     vault: config.vaultAddress,
     guardian: config.guardian ? config.guardian.address : 'none (no key)',
     autoCancel: config.autoCancel.enabled ? `on (score >= ${config.autoCancel.threshold})` : 'off',
-    aiExplanations: config.anthropicApiKey ? 'on' : 'off (template)',
+    aiExplanations: config.anthropicApiKey ? `on (${config.anthropicModel ?? 'default'})` : 'off (template)',
     timeZone: config.timeZone,
     activeHours: `${config.activeHours.start}-${config.activeHours.end}`,
     language: config.language,
@@ -173,6 +196,19 @@ export function describeConfig(config: WatcherConfig): Record<string, unknown> {
     pollIntervalMs: config.pollIntervalMs,
     dataDir: config.dataDir,
   };
+}
+
+function validateUrl(name: string, value: string, protocols: readonly string[]): void {
+  if (/\s/.test(value)) throw new ConfigError(`${name} must be a valid URL`);
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new ConfigError(`${name} must be a valid ${protocols.join('/')} URL`);
+  }
+  if (!protocols.includes(parsed.protocol)) {
+    throw new ConfigError(`${name} must use ${protocols.join(' or ')}`);
+  }
 }
 
 function address(name: string, value: string): Address {

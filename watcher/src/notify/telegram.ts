@@ -48,16 +48,19 @@ export class TelegramClient {
     this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 
-  async call<T>(method: string, params: Record<string, unknown>, waitSeconds = 0): Promise<T> {
+  async call<T>(method: string, params: Record<string, unknown>, waitSeconds = 0, signal?: AbortSignal): Promise<T> {
     let response: Response;
+    const timeout = AbortSignal.timeout(this.timeoutMs + waitSeconds * 1_000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
       response = await this.fetchImpl(`${this.apiBase}/bot${this.token}/${method}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(params),
-        signal: AbortSignal.timeout(this.timeoutMs + waitSeconds * 1_000),
+        signal: combined,
       });
     } catch (error) {
+      if (signal?.aborted) throw error;
       // Never include the request URL: it contains the bot token.
       const cause = (error as { cause?: { code?: string } }).cause?.code;
       throw new Error(`Telegram ${method}: network error${cause ? ` (${cause})` : ''}`);
@@ -89,11 +92,12 @@ export class TelegramClient {
     return this.call('getMe', {});
   }
 
-  getUpdates(offset: number, timeoutSeconds: number): Promise<TgUpdate[]> {
+  getUpdates(offset: number, timeoutSeconds: number, signal?: AbortSignal): Promise<TgUpdate[]> {
     return this.call(
       'getUpdates',
       { offset, timeout: timeoutSeconds, allowed_updates: ['message', 'callback_query'] },
       timeoutSeconds,
+      signal,
     );
   }
 }
@@ -179,22 +183,22 @@ export type CallbackVerdict = { ok: true; press: CallbackPress } | { ok: false; 
  * chat's own user (in a private chat), and carries one of our callback payloads.
  */
 export function authorizeCallback(query: unknown, expectedChatId: string): CallbackVerdict {
-  if (!isRecord(query) || typeof query.id !== 'string' || !isRecord(query.from) || typeof query.from.id !== 'number') {
+  if (!isRecord(query) || typeof query.id !== 'string' || !isRecord(query.from) || !Number.isSafeInteger(query.from.id)) {
     return { ok: false, reason: 'malformed' };
   }
   if (query.from.is_bot === true) return { ok: false, reason: 'from-bot' };
   const message = query.message;
-  if (!isRecord(message) || !isRecord(message.chat) || typeof message.message_id !== 'number') {
+  if (!isRecord(message) || !isRecord(message.chat) || !Number.isSafeInteger(message.message_id)) {
     return { ok: false, reason: 'no-message' };
   }
   const chatId = message.chat.id;
-  if (typeof chatId !== 'number' || String(chatId) !== expectedChatId) return { ok: false, reason: 'wrong-chat' };
+  if (!Number.isSafeInteger(chatId) || String(chatId) !== expectedChatId) return { ok: false, reason: 'wrong-chat' };
   if (message.chat.type === 'private' && query.from.id !== chatId) return { ok: false, reason: 'wrong-user' };
   const parsed = parseCallbackData(query.data);
   if (!parsed) return { ok: false, reason: 'bad-data' };
   return {
     ok: true,
-    press: { callbackId: query.id, ...parsed, message: { chatId: expectedChatId, messageId: message.message_id } },
+    press: { callbackId: query.id, ...parsed, message: { chatId: expectedChatId, messageId: message.message_id as number } },
   };
 }
 
@@ -203,10 +207,10 @@ export type CommandVerdict =
   | { ok: false; reason: Rejection | 'not-a-command' };
 
 export function authorizeCommand(message: unknown, expectedChatId: string): CommandVerdict {
-  if (!isRecord(message) || !isRecord(message.chat) || typeof message.message_id !== 'number') {
+  if (!isRecord(message) || !isRecord(message.chat) || !Number.isSafeInteger(message.message_id)) {
     return { ok: false, reason: 'malformed' };
   }
-  if (typeof message.chat.id !== 'number' || String(message.chat.id) !== expectedChatId) {
+  if (!Number.isSafeInteger(message.chat.id) || String(message.chat.id) !== expectedChatId) {
     return { ok: false, reason: 'wrong-chat' };
   }
   if (isRecord(message.from) && message.from.is_bot === true) return { ok: false, reason: 'from-bot' };
@@ -216,9 +220,18 @@ export function authorizeCommand(message: unknown, expectedChatId: string): Comm
   const text = typeof message.text === 'string' ? message.text.trim() : '';
   const match = /^\/([a-z]+)(?:@\w+)?$/i.exec(text);
   const name = match?.[1]?.toLowerCase();
-  const command: BotCommand | undefined = name === 'status' ? 'status' : name === 'start' || name === 'help' ? 'help' : undefined;
+  const command: BotCommand | undefined =
+    name === 'status'
+      ? 'status'
+      : name === 'history'
+        ? 'history'
+        : name === 'alerts'
+          ? 'alerts'
+          : name === 'start' || name === 'help'
+            ? 'help'
+            : undefined;
   if (!command) return { ok: false, reason: 'not-a-command' };
-  return { ok: true, command, ref: { chatId: expectedChatId, messageId: message.message_id } };
+  return { ok: true, command, ref: { chatId: expectedChatId, messageId: message.message_id as number } };
 }
 
 export interface UpdateHandlers {
@@ -252,14 +265,16 @@ export class TelegramPoller {
   }
 
   /** One `getUpdates` round. Handler errors are logged and never stop the loop. */
-  async pollOnce(timeoutSeconds = this.timeoutSeconds): Promise<number> {
-    const updates = await this.client.getUpdates(this.offset, timeoutSeconds);
+  async pollOnce(timeoutSeconds = this.timeoutSeconds, signal?: AbortSignal): Promise<number> {
+    const updates = await this.client.getUpdates(this.offset, timeoutSeconds, signal);
     for (const update of updates) {
       this.offset = Math.max(this.offset, update.update_id + 1);
       try {
         await this.dispatch(update);
       } catch (error) {
-        this.options.log.error('telegram: handler failed', { error: (error as Error).message });
+        this.options.log.error('telegram: handler failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
       this.options.onOffset?.(this.offset);
     }
@@ -270,7 +285,7 @@ export class TelegramPoller {
     let backoffMs = 1_000;
     while (!signal.aborted) {
       try {
-        await this.pollOnce();
+        await this.pollOnce(this.timeoutSeconds, signal);
         backoffMs = 1_000;
       } catch (error) {
         if (signal.aborted) break;
@@ -284,7 +299,10 @@ export class TelegramPoller {
         } else if (error instanceof TelegramApiError && error.retryAfter) {
           waitMs = error.retryAfter * 1_000;
         } else {
-          this.options.log.warn('telegram: polling failed, retrying', { error: (error as Error).message, waitMs });
+          this.options.log.warn('telegram: polling failed, retrying', {
+            error: error instanceof Error ? error.message : String(error),
+            waitMs,
+          });
         }
         backoffMs = Math.min(backoffMs * 2, 60_000);
         await sleep(waitMs, undefined, { signal }).catch(() => {});

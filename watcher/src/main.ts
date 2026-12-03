@@ -61,7 +61,11 @@ async function main(): Promise<number> {
     {
       adapter,
       notifier: new TelegramNotifier(telegram, config.telegram.chatId),
-      explainer: createExplainer({ apiKey: config.anthropicApiKey, log }),
+      explainer: createExplainer({
+        apiKey: config.anthropicApiKey,
+        ...(config.anthropicModel ? { model: config.anthropicModel } : {}),
+        log,
+      }),
       store: new JsonStateStore(join(config.dataDir, `state-${config.vaultAddress.slice(2, 14)}.json`)),
       log,
       alertFeed: config.alertFeedFile ? new FileAlertFeed(config.alertFeedFile) : undefined,
@@ -93,6 +97,7 @@ async function main(): Promise<number> {
   const stop = () => {
     log.info('stopping');
     controller.abort();
+    service.stop();
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
@@ -135,12 +140,18 @@ async function main(): Promise<number> {
     log.error(errorMessage(error, secrets));
     exitCode = 1;
     controller.abort();
+    service.stop();
   });
 
   await Promise.all([chainLoop(), telegramLoop]);
   await service.settle();
   return exitCode;
 }
+
+process.on('unhandledRejection', (reason: unknown) => {
+  console.error(`unhandled rejection: ${errorMessage(reason, knownSecrets)}`);
+  process.exitCode = 1;
+});
 
 main().then(
   (code) => {

@@ -115,5 +115,8 @@ describe('felt encoding', () => {
     assert.equal(formatUnits(1n, 18), '<0.000001');
     assert.equal(formatUnits(0n, 18), '0');
     assert.equal(formatUnits(42n, 0), '42');
+    assert.throws(() => formatUnits(1n, -1), RangeError);
+    assert.throws(() => formatUnits(1n, 1.5), RangeError);
+    assert.throws(() => formatUnits(1n, 100_000_000), RangeError);
   });
 });

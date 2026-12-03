@@ -1,243 +1,332 @@
-# L1 Guardian
+<div align="center">
 
-[![CI](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml)
+# 🛡️ L1 Guardian
 
 **Deliberation is the lock. L1 Guardian is the alarm system.**
 
-L1 Guardian watches the outgoing transfers of a timelocked Starknet vault, scores each one with
-transparent rules, alerts the owner on Telegram while the transfer is still waiting, and lets the
-owner cancel it with one tap. If the owner opts in, a cancel-only guardian key cancels high-risk
-transfers automatically.
+An open-source, cancel-only security watcher and timelocked Cairo vault for **Starknet** — built for **Starknet L1 Deliberation & Vigilance**.
 
-> **Status:** prototype on Starknet Sepolia. Not audited. Do not use it with mainnet funds.
+[![CI](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![Cairo](https://img.shields.io/badge/Cairo-Scarb%202.22.0-orange.svg)](contracts/Scarb.toml)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](watcher/package.json)
 
-## The problem
+[Demo](#-try-the-zero-setup-demo) · [How It Works](#-how-it-works) · [Risk Engine](#-transparent-risk-scoring) · [Security Model](#-security-model) · [Quick Start](#-quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Threat Model](docs/THREAT_MODEL.md)
 
-Self-custody usually fails in a single moment: a key leaks through malware, a phishing page or a
-careless backup, and the funds leave in the next block.
+</div>
 
-Starknet L1, announced on 3 December 2026, makes *Deliberation* a protocol rule: the user chooses a
-delay, and transfers wait that long before they execute. A delay is a window to react, but only if
-someone is watching it. A theft requested at 03:00 with a six-hour delay is complete before its
-victim wakes up.
+---
 
-## The solution
+> [!WARNING]
+> **Prototype on Starknet Sepolia.** Not yet externally audited. Do **not** use with mainnet funds.
 
-| L1 security rule | What it means | What L1 Guardian adds |
+---
+
+## 🎯 Why L1 Guardian?
+
+Self-custody usually fails in a single second: a key leaks through malware, phishing, or a compromised backup, and funds vanish in the very next block.
+
+Starknet L1 introduces **Deliberation** as a protocol rule — every outgoing transfer waits for a user-chosen delay before it executes. **A delay buys time, but only if someone is watching the clock.** A theft requested at `03:12` with a 1-hour or 6-hour delay still finishes before the victim wakes up.
+
+L1 Guardian watches your vault 24/7 by its **public address**, scores every pending transfer with deterministic rules, alerts you on Telegram in **English or Turkish**, lets you cancel with **one tap**, and — if you opt in — automatically stops critical-risk transfers using a **cancel-only guardian key**.
+
+### Mapping to Starknet L1's Four Security Rules
+
+| L1 Security Rule | What It Means | What L1 Guardian Adds |
 |---|---|---|
-| Simplicity | L1 only holds and transfers assets; STRK is the native token. | One job: watch transfers. A small contract and a small service. |
-| Deliberation | Transfers wait for a delay the user chooses. | Watches the window: risk score, Telegram alert, one-tap cancel, optional auto-cancel. |
-| Agility | Hash-based signatures first. | Chain access and signing sit behind interfaces, so a new signature scheme is a local change. |
-| Vigilance | Security teams broadcast alerts, users opt in, teams can signal further delays. | Verifies signed alerts from the teams a user trusts, re-scores pending transfers, forwards the alert. |
+| **Simplicity** | L1 focuses on holding and transferring assets safely; STRK is native. | One job, small attack surface: a non-upgradeable Cairo vault + a two-dependency TypeScript watcher. |
+| **Deliberation** | Outgoing transfers wait for a user-chosen delay before executing. | Continuous monitoring, transparent 0–100 risk scoring, Telegram alerts, one-tap cancel, and opt-in auto-cancel. |
+| **Agility** | Hash-based & future signature schemes. | Chain reads and guardian signing sit behind clean interfaces (`ChainAdapter`, `GuardianActions`), isolating signature changes. |
+| **Vigilance** | Opt-in security alerts broadcast by trusted security teams. | Verifies `ed25519`-signed security alerts, re-scores open transfers in real time, and escalates/auto-cancels immediately. |
 
-How a transfer is handled:
+---
 
-1. **Watch by public address.** The watcher reads the vault's events and views over JSON-RPC. It
-   never needs a seed phrase or the owner's key.
-2. **Score with rules.** A pure rule engine scores each transfer from 0 to 100 and records every
-   reason: new recipient, amount far above the usual, most of the vault balance, unusual local
-   hour, many requests within an hour, a recipient or token flagged by a trusted security team, a
-   recent settings change.
-3. **Protect first.** With auto-cancel on and a score at or above the threshold (default 75), the
-   guardian's cancel transaction is sent *before* the Telegram message.
-4. **Alert.** The Telegram message shows the amount, recipient, time left, score and reasons, with
-   two buttons: **It was me** and **Cancel**.
-5. **Explain (optional).** With an Anthropic API key, Claude rewrites the summary paragraph from
-   structured facts. Its text is sanitized and labelled, arrives later as an edit, and never
-   triggers anything.
-6. **Settings attacks.** Proposals to shorten the delay or replace the guardian are alerted and can
-   be cancelled by the guardian. A guardian escape (the owner's way out of a bad guardian) is
-   alerted with owner-only instructions.
+## ⚡ Try the Zero-Setup Demo
 
-## Architecture
-
-```mermaid
-flowchart LR
-  subgraph chain["Starknet Sepolia today, Starknet L1 later"]
-    vault["DelayedVault<br/>request, wait, execute"]
-  end
-  subgraph watcher["Watcher (Node.js)"]
-    adapter["ChainAdapter<br/>events and views"]
-    risk["Risk engine<br/>pure rules"]
-    policy["Auto-cancel policy"]
-    guardian["Guardian signer<br/>cancel only"]
-    render["Alert renderer"]
-    feed["Signed team alerts<br/>ed25519, opt-in"]
-    llm["Explainer<br/>Claude, optional"]
-  end
-  user(("Owner"))
-  tg["Telegram bot"]
-  vault -->|"events, views"| adapter
-  adapter --> risk
-  feed --> risk
-  risk --> policy
-  policy -->|"score at or above threshold"| guardian
-  risk --> render
-  llm -.->|"display text only"| render
-  render --> tg
-  tg <--> user
-  tg -->|"Cancel button"| guardian
-  guardian -->|"cancel(id)"| vault
-```
-
-Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
-## Security model
-
-These rules are not configurable:
-
-1. **No seed phrase, no spending key.** L1 Guardian never asks for or stores a seed phrase or any
-   key that can move funds. Monitoring uses the vault's public address only. The watcher refuses
-   to start if its guardian key belongs to the vault owner.
-2. **The guardian can only cancel.** On the vault, the guardian can cancel transfers and pending
-   setting changes, nothing else. If its key is stolen, the worst case is a cancelled transfer
-   (plus the gas money held by the guardian account).
-3. **The AI never spends.** The language model reads, explains and suggests. Automatic cancels are
-   decided by the rule engine, never by the model.
-4. **Untrusted input stays text.** Chain data and alert texts are untrusted (prompt injection).
-   Model output is display text only and triggers nothing.
-5. **Secrets live in environment variables.** `.env` is git-ignored, logs redact secrets, and no
-   secret is committed.
-
-Attacks, mitigations and residual risks: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
-
-## Demo
-
-A simulated theft, end to end, in your terminal. No keys, no network, no configuration: the real
-watcher code runs against an in-memory vault with the contract's rules.
+Watch a full simulated theft — from normal daily payments to a `03:12` drain attempt, a Vigilance drainer alert (with a forged alert rejected), and a blocked delay-shortening attack — right in your terminal. **No keys, no RPC, no Telegram setup required:**
 
 ```bash
 cd watcher && npm ci && npm run demo
 ```
 
-It shows a normal payment, a 118,000 STRK theft at 03:12 cancelled with one tap, a second attempt
-auto-cancelled after a signed security-team alert (a forged one is ignored), and a blocked attempt
-to shorten the delay. Add `-- --lang tr` for Turkish alerts, or `-- --ai` with
-`ANTHROPIC_API_KEY` set for Claude-written summaries.
-
-## Quick start
-
-Requirements: Scarb 2.22.0 and Starknet Foundry 0.65.0 (see `contracts/.tool-versions`),
-Node.js 22 or newer, a Starknet Sepolia RPC endpoint and a Telegram account.
-
-### 1. Test the contract
-
 ```bash
-cd contracts && scarb build && snforge test
+# Turkish alerts (Türkçe uyarılar)
+npm run demo -- --lang tr
+
+# With Claude AI-written summary paragraphs (optional)
+ANTHROPIC_API_KEY=sk-ant-... npm run demo -- --ai
 ```
 
-### 2. Create two Sepolia accounts
+### What an Alert Looks Like in Telegram
 
-Use fresh test accounts, never keys that hold real funds. The guardian must be a separate account.
+```text
+🔴 Transfer #5 · critical risk (95/100)
+
+Amount: 118,000 STRK 0x0471…938d
+To: 0x000dead00000000000000000000000000000000000000000000000000000beef
+Vault: 0x000b…0003
+Executable: 04:12 (Europe/Istanbul) · in 1 h 0 min
+
+Summary
+This looks like a theft attempt. If you did not request this transfer,
+cancel it now. It becomes executable in 1 h 0 min.
+
+Why
+• +30 Amount is 248.42× the usual (median 475 STRK).
+• +30 Moves 99.91% of the vault's STRK balance.
+• +25 No transfer has ever been made to this recipient.
+• +10 Requested around 03:00 your time (Europe/Istanbul), outside your usual hours.
+
+[ ✅ It was me ]   [ 🛑 Cancel ]
+```
+
+---
+
+## ⚙️ How It Works
+
+**Design rule: Protect first, talk second, explain last.**
+
+1. **Watch by public address** — Polls vault events and view calls over Starknet JSON-RPC (supports both `balance_of` and legacy Cairo 0 `balanceOf`). Never touches a seed phrase or owner key.
+2. **Score deterministically** — Pure rule engine assigns a `0–100` score with typed, human-readable reasons for every point — including cumulative balance-share checks against split-transfer drains.
+3. **Protect before talking** — If `AUTO_CANCEL=true` and `score >= RISK_THRESHOLD`, the cancel-only guardian submits `cancel(id)` **before** waiting on Telegram (with serialized monotonic nonces and backoff retries on transient RPC/gas failures).
+4. **Alert & one-tap response** — Sends an HTML-escaped Telegram alert with **It was me** (acknowledges only — never whitelists!) and **Cancel** buttons, plus a pre-execution reminder for unacknowledged high/critical transfers.
+5. **Optional AI explanation** — With `ANTHROPIC_API_KEY`, Claude rewrites only the summary paragraph from structured facts (no raw addresses or alert text). Output is NFKC-normalized, filtered against links/handles/secret-talk/unknown-hex, labelled `🤖 AI summary`, and applied later as an edit — never on the critical path.
+6. **Protect vault settings** — Delay decreases and guardian changes wait the *current* delay and can be cancelled by the guardian. A guardian escape takes `max(7 days, delay)`, cannot be cancelled by the guardian, and sends owner-only manual cancel instructions.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph chain["Starknet Sepolia today · Starknet L1 later"]
+    vault["DelayedVault<br/>request → wait → execute / cancel"]
+  end
+  subgraph watcher["Watcher (Node.js 22+)"]
+    adapter["ChainAdapter<br/>events & views"]
+    feed["Vigilance Feed<br/>ed25519 signed alerts"]
+    risk["Risk Engine<br/>pure rules (0–100)"]
+    policy["Auto-Cancel Policy<br/>deterministic gate"]
+    guardian["Guardian Signer<br/>cancel-only · nonce queue"]
+    render["Message Renderer<br/>EN & TR · HTML-escaped"]
+    llm["Explainer<br/>Claude (optional)"]
+  end
+  tg["Telegram Bot API"]
+  owner(("Vault Owner"))
+
+  vault -->|"events & views"| adapter
+  adapter --> risk
+  feed --> risk
+  risk --> policy
+  policy -->|"score ≥ threshold"| guardian
+  risk --> render
+  llm -.->|"sanitized display text only"| render
+  render --> tg
+  tg <--> owner
+  tg -->|"Cancel / commands"| guardian
+  guardian -->|"cancel*(id)"| vault
+```
+
+Deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## 📊 Transparent Risk Scoring
+
+Every risk point comes from a pure function in [`watcher/src/risk/engine.ts`](watcher/src/risk/engine.ts) — same inputs always yield the exact same score and reasons:
+
+| Signal | Condition (Defaults) | Points |
+|---|---|---:|
+| **Flagged recipient** | Recipient matches a verified, unexpired Vigilance security alert | `+60` |
+| **Recent escape / guardian / delay change** | Escape (`+35`), guardian change (`+30`), or delay decrease (`+25`) within 72 h | `+25` – `+35` |
+| **Extreme amount spike** | Amount ≥ `10×` median of past executed transfers (≥ 3 samples) | `+30` |
+| **Nearly all balance (single or split)** | Single transfer **or cumulative pending transfers** ≥ `90%` of vault balance | `+30` |
+| **New recipient** | Recipient has never received a previously *executed* transfer | `+25` |
+| **Amount spike** | Amount ≥ `3×` median of past executed transfers | `+20` |
+| **Flagged token** | Token appears in a verified Vigilance security alert | `+20` |
+| **Large balance share (single or split)** | Single transfer **or cumulative pending transfers** ≥ `50%` of vault balance | `+15` |
+| **High velocity** | `3+` transfer requests within 60 minutes | `+15` |
+| **Unusual local hour** | Requested outside `ACTIVE_HOURS` (default `07-23`) in `USER_TZ` | `+10` |
+
+> Scores are capped at `100` (`0–24` 🟢 low · `25–49` 🟡 medium · `50–74` 🟠 high · `75–100` 🔴 critical). Auto-cancel defaults to **off** (`AUTO_CANCEL=false`, `RISK_THRESHOLD=75`).
+
+---
+
+## 🔐 Security Model
+
+These invariants are enforced in code and verified by automated tests — none of them can be weakened by configuration:
+
+| # | Invariant | How It's Enforced |
+|---|---|---|
+| **1** | **No seed phrase, no spending key** | Monitoring uses public addresses only. The watcher raises `SafetyError` and refuses to start if `GUARDIAN_ADDRESS === vault.owner`. |
+| **2** | **Cancel-only guardian** | On `DelayedVault`, the guardian can only call `cancel`, `cancel_delay_change`, and `cancel_guardian_change`. A stolen guardian key can never move or redirect funds. |
+| **3** | **Escape hatch & clean state** | `trigger_guardian_escape` lets the owner remove a rogue guardian after `max(7 days, delay)` (not cancellable by the guardian). Completing `escape_guardian` clears pending guardian proposals, and `apply_guardian` clears any stale escape. |
+| **4** | **AI never decides or acts** | `decideAutoCancel` takes only the rule engine's numeric score and user policy — never LLM text. Untrusted chain/alert inputs and model outputs are strictly sanitized. |
+| **5** | **Secrets stay out of git & logs** | `.env` is git-ignored, state files are written atomically with mode `0600`, and logs redact tokens, keys, RPC URLs (including paths, query params, and passwords), and encoded/hex variants. |
+
+Full attack matrix & residual risks: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
+
+---
+
+## 🤖 Telegram Bot Commands
+
+Commands and inline button presses are authorized strictly against `TELEGRAM_CHAT_ID` (and the exact user ID in private chats):
+
+| Command / Button | Description |
+|---|---|
+| `/status` | Live vault settings, delay, guardian status, pending settings/escape, and open transfers |
+| `/history` | Recent executed and cancelled transfers plus known recipient count |
+| `/alerts` | Currently active verified Vigilance security-team alerts and trusted teams |
+| `/help` (`/start`) | Command list and anti-phishing reminder |
+| `✅ It was me` | Marks alert as seen & suppresses reminders (never whitelists the recipient) |
+| `🛑 Cancel` | Submits on-chain cancel via guardian (or sends `sncast` / wallet instructions if no guardian key) |
+
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
+- **Contracts:** Scarb `2.22.0` & Starknet Foundry `0.65.0` (see [`contracts/.tool-versions`](contracts/.tool-versions))
+- **Watcher:** Node.js `22+` (or Docker)
+- **Live testnet:** A Starknet Sepolia JSON-RPC endpoint and a Telegram bot token from [@BotFather](https://t.me/BotFather)
+
+### 1. Build & Test the Cairo Contract
+
+```bash
+cd contracts
+scarb fmt --check && scarb build && snforge test
+```
+
+### 2. Create Separate Owner & Guardian Sepolia Accounts
+
+> Use fresh testnet accounts — never keys holding real funds. The guardian **must** be a separate account holding only gas STRK.
 
 ```bash
 sncast account create --network sepolia --name owner
-```
-
-```bash
 sncast account create --network sepolia --name guardian
-```
-
-Fund both addresses from a Starknet Sepolia faucet (the guardian only needs a little STRK for
-gas), then deploy them:
-
-```bash
+# Fund both from a Starknet Sepolia faucet, then deploy:
 sncast account deploy --network sepolia --name owner
-```
-
-```bash
 sncast account deploy --network sepolia --name guardian
 ```
 
-### 3. Deploy the vault
+### 3. Declare, Deploy & Fund `DelayedVault`
 
-From `contracts/`, declare and deploy with the owner account. The constructor takes the owner, the
-guardian and the delay in seconds (60 to 2,592,000).
+From `contracts/` (constructor args: `<OWNER_ADDRESS> <GUARDIAN_ADDRESS> <DELAY_SECONDS>`, between `60` and `2,592,000`):
 
 ```bash
 sncast --account owner declare --network sepolia --contract-name DelayedVault
+sncast --account owner deploy --network sepolia \
+  --class-hash <CLASS_HASH> \
+  --constructor-calldata <OWNER_ADDRESS> <GUARDIAN_ADDRESS> 3600
 ```
 
+Fund the vault with 10 Sepolia STRK (`u256` = `<low> <high>`):
+
 ```bash
-sncast --account owner deploy --network sepolia --class-hash <CLASS_HASH> --constructor-calldata <OWNER_ADDRESS> <GUARDIAN_ADDRESS> 3600
+sncast --account owner invoke --network sepolia \
+  --contract-address 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d \
+  --function transfer \
+  --calldata <VAULT_ADDRESS> 10000000000000000000 0
 ```
 
-Fund the vault with Sepolia STRK (10 STRK below; the amount is a u256, so low and high parts):
+### 4. Configure & Run the Watcher
+
+<details open>
+<summary><b>Option A — Run with Node.js</b></summary>
 
 ```bash
-sncast --account owner invoke --network sepolia --contract-address 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d --function transfer --calldata <VAULT_ADDRESS> 10000000000000000000 0
-```
-
-### 4. Run the watcher
-
-```bash
-cd watcher && npm ci && npm run build
-```
-
-```bash
+cd watcher
+npm ci && npm run build
 cp .env.example .env
 ```
 
-Fill in `.env`:
+Edit `.env` with `STARKNET_RPC_URL`, `VAULT_ADDRESS`, `USER_TZ`, `TELEGRAM_BOT_TOKEN`, and (optionally) `GUARDIAN_ADDRESS` + `GUARDIAN_PRIVATE_KEY` (the **guardian** account from step 2, never the owner).
 
-- `STARKNET_RPC_URL`, `VAULT_ADDRESS`, `USER_TZ`
-- `GUARDIAN_ADDRESS` and `GUARDIAN_PRIVATE_KEY`: the **guardian** account from step 2, never the
-  owner (`sncast account list --display-private-keys` shows the key)
-- `TELEGRAM_BOT_TOKEN`: create a bot with @BotFather
-
-Send `/start` to your bot, print the chat id, put it in `TELEGRAM_CHAT_ID`, then start:
+Send `/start` to your Telegram bot, discover your `TELEGRAM_CHAT_ID`, add it to `.env`, and start:
 
 ```bash
 npm run chat-id
-```
-
-```bash
 npm start
 ```
 
-Try it by requesting a transfer from the owner account. The alert arrives within one poll:
+</details>
+
+<details>
+<summary><b>Option B — Self-host with Docker</b></summary>
 
 ```bash
-sncast --account owner invoke --network sepolia --contract-address <VAULT_ADDRESS> --function request_transfer --calldata 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d <RECIPIENT> 1000000000000000000 0
+docker build -t l1-guardian-watcher ./watcher
+docker run -d --name l1-guardian --restart unless-stopped \
+  --env-file ./watcher/.env \
+  -v l1-guardian-data:/data \
+  l1-guardian-watcher
 ```
 
-Optional: `AUTO_CANCEL=true` with `RISK_THRESHOLD`, `ANTHROPIC_API_KEY` for AI explanations, and
-`ALERT_FEED_FILE` with `SECURITY_TEAM_KEYS` for security-team alerts
-(`npm run sign-alert -- --help`). Every variable is documented in
-[watcher/.env.example](watcher/.env.example).
+</details>
 
-## Repository layout
+### 5. Trigger a Test Transfer
 
-```
-contracts/   Cairo: DelayedVault (Deliberation emulation), MockERC20, snforge tests
-watcher/     TypeScript: watcher service, Telegram bot, risk engine, tests, scripts
-docs/        ARCHITECTURE, THREAT_MODEL, GRANT_APPLICATION
-.github/     CI: Cairo (fmt, build, test) and watcher (Node 22 and 24)
+```bash
+sncast --account owner invoke --network sepolia \
+  --contract-address <VAULT_ADDRESS> \
+  --function request_transfer \
+  --calldata 0x04718f5a0fc34cc1af16a1cdee98ffb20c31f5cd61d6ab07201858f4287c938d <RECIPIENT> 1000000000000000000 0
 ```
 
-## Tests
+Your Telegram alert arrives within one poll interval!
 
-- **Contract:** 39 snforge tests: access control, delays, settings changes, the escape hatch, the
-  raw event layout the watcher decodes, and a fuzz test of the delay.
-- **Watcher:** 97 node:test tests: risk rules, the prompt-injection sanitizer, Telegram
-  authorization, state persistence, the Starknet adapter against a local JSON-RPC server, and
-  end-to-end scenarios against an in-memory copy of the vault.
-- CI runs both on every push.
+Optional features (all documented in [`watcher/.env.example`](watcher/.env.example)):
+- **Auto-cancel:** `AUTO_CANCEL=true` and `RISK_THRESHOLD=75`
+- **AI summaries:** `ANTHROPIC_API_KEY` (and optional `ANTHROPIC_MODEL`)
+- **Vigilance alerts:** `ALERT_FEED_FILE` and `SECURITY_TEAM_KEYS` (`npm run sign-alert -- --help`)
 
-Not yet verified against live services: a Sepolia deployment, the Telegram Bot API and the Claude
-API. The tests use local fakes of all three.
+---
 
-## Roadmap
+## 📁 Repository Layout
+
+```text
+l1-guardian/
+├── contracts/          Cairo DelayedVault (Deliberation emulation), MockERC20, snforge tests
+├── watcher/            TypeScript watcher service, risk engine, Telegram bot, scripts, Dockerfile
+│   ├── src/
+│   │   ├── chain/      ChainAdapter interface, Starknet JSON-RPC adapter, in-memory fake vault
+│   │   ├── risk/       Pure deterministic risk engine (0–100 + typed reasons)
+│   │   ├── policy/     Auto-cancel policy gate (rules only, never AI)
+│   │   ├── alerts/     ed25519-signed Vigilance security alert verification
+│   │   ├── explain/    Optional Claude explainer + hardened prompt-injection sanitizer
+│   │   ├── notify/     EN/TR message rendering, Telegram client & abortable long poller
+│   │   └── state/      Atomic 0600 JSON state persistence & history tracking
+│   ├── scripts/        demo, sign-alert, telegram-chat-id
+│   └── test/           Unit, JSON-RPC integration, and end-to-end test suites
+├── docs/               ARCHITECTURE.md, THREAT_MODEL.md, GRANT_APPLICATION.md
+└── .github/workflows/  CI for Cairo (fmt, build, test) and watcher (Node 22 & 24 + demo smoke)
+```
+
+---
+
+## 🧪 Tests & Verification
+
+| Suite | Count | What It Covers |
+|---|---:|---|
+| **Cairo contracts** (`snforge test`) | **40 tests** | Access control, transfer delays, settings changes, guardian escape & mutual cleanup, raw RPC event layouts, delay fuzzing |
+| **Watcher** (`npm test`) | **123 tests** | Risk rules & split-drain detection, prompt-injection sanitizer, Telegram auth & abortable polling, secret redaction, atomic state persistence, Starknet JSON-RPC adapter (legacy `balanceOf`, nonce tracking, receipts), and full E2E theft scenarios |
+| **Demo smoke test** | CI | Runs `npm run demo -- --pace 0` on every push (Node 22 & 24) asserting `0 STRK` stolen |
+
+> **Verification scope:** All contract, JSON-RPC, Telegram, and Claude paths are tested against local fakes/emulators in CI. Live Sepolia deployment, live Telegram Bot API, and live Claude API verification are scheduled for M1–M2.
+
+---
+
+## 🗺️ Roadmap
 
 | Milestone | Scope |
 |---|---|
-| M1 | Sepolia prototype and Telegram alerts: public deployment, hosted beta. |
-| M2 | AI explanations, security alert feed, web dashboard. |
-| M3 | Starknet L1 testnet integration, open-source wallet SDK, audit preparation. |
+| **M1** | Public Starknet Sepolia deployment, hosted beta watcher, onboarding guide, measured alert latency |
+| **M2** | Beta AI explanations with CI injection test set, live Vigilance alert feed, read-only web dashboard |
+| **M3** | Native Starknet L1 testnet `ChainAdapter`, open-source wallet SDK (for wallets like Ready / Braavos), audit preparation |
 
-L1 Guardian is meant to be infrastructure that wallets such as Ready (formerly Argent) and Braavos
-can embed, not another wallet. Details: [docs/GRANT_APPLICATION.md](docs/GRANT_APPLICATION.md).
+L1 Guardian is built as **shared open-source security infrastructure** that wallets can embed — not another competing wallet. See [docs/GRANT_APPLICATION.md](docs/GRANT_APPLICATION.md).
 
-## License
+---
 
-Apache-2.0. See [LICENSE](LICENSE).
+## 📄 License
+
+Licensed under the [Apache-2.0 License](LICENSE).

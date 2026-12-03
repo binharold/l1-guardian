@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Account, RpcProvider, num } from 'starknet';
 import type { Address, TokenInfo, TransferRequestState, VaultEvent, VaultSettings } from '../types.js';
 import type { ChainAdapter, Cursor, EventBatch, GuardianActions, TxOutcome } from './adapter.js';
@@ -5,11 +6,15 @@ import {
   decodeByteArray,
   decodeShortString,
   isZeroAddress,
+  MAX_TOKEN_DECIMALS,
   normalizeAddress,
+  toFelt,
   toSafeNumber,
   u256FromParts,
 } from './encoding.js';
 import { decodeTransferRequest, decodeVaultEvent, EventDecodeError } from './events.js';
+
+const MAX_CACHE_ENTRIES = 1_000;
 
 export interface StarknetAdapterOptions {
   rpcUrl: string;
@@ -25,6 +30,10 @@ export interface StarknetAdapterOptions {
   guardian?: { address: Address; privateKey: string };
   /** e.g. `https://sepolia.voyager.online/tx/{tx}` */
   txUrlTemplate?: string;
+  /** Interval between receipt polls in `waitForConfirmation` (default 3000 ms). */
+  confirmRetryIntervalMs?: number;
+  /** Maximum receipt poll attempts in `waitForConfirmation` (default 60). */
+  confirmMaxRetries?: number;
   /** Injected for tests. */
   provider?: RpcProvider;
   onDecodeError?: (error: Error) => void;
@@ -54,7 +63,10 @@ export class StarknetVaultAdapter implements ChainAdapter {
     this.txUrlTemplate = options.txUrlTemplate;
     this.onDecodeError = options.onDecodeError ?? (() => {});
     this.guardian = options.guardian
-      ? new StarknetGuardian(this.provider, this.vaultAddress, options.guardian)
+      ? new StarknetGuardian(this.provider, this.vaultAddress, options.guardian, {
+          retryIntervalMs: options.confirmRetryIntervalMs ?? 3_000,
+          maxRetries: options.confirmMaxRetries ?? 60,
+        })
       : undefined;
   }
 
@@ -137,7 +149,13 @@ export class StarknetVaultAdapter implements ChainAdapter {
   }
 
   async getTokenBalance(token: Address, holder: Address): Promise<bigint> {
-    const result = await this.call(token, 'balance_of', [holder]);
+    let result: string[];
+    try {
+      result = await this.call(token, 'balance_of', [holder]);
+    } catch {
+      // Legacy Cairo 0 ERC-20 tokens expose camelCase `balanceOf` instead of `balance_of`.
+      result = await this.call(token, 'balanceOf', [holder]);
+    }
     if (result.length !== 2) throw new Error('balance_of: expected a u256');
     return u256FromParts(result[0] as string, result[1] as string);
   }
@@ -147,19 +165,21 @@ export class StarknetVaultAdapter implements ChainAdapter {
     const cached = this.tokenCache.get(address);
     if (cached) return cached;
 
-    let symbol = 'UNKNOWN';
-    let decimals = 0;
     try {
       const raw = await this.call(address, 'symbol');
       // Older tokens return a felt252 short string, newer ones a ByteArray.
-      symbol = raw.length === 1 ? decodeShortString(first(raw)) : decodeByteArray(raw);
-      decimals = toSafeNumber(first(await this.call(address, 'decimals')));
+      const symbol = raw.length === 1 ? decodeShortString(first(raw)) : decodeByteArray(raw);
+      const decimals = toSafeNumber(first(await this.call(address, 'decimals')));
+      if (decimals < 0 || decimals > MAX_TOKEN_DECIMALS) {
+        throw new Error(`token decimals out of range: ${decimals}`);
+      }
+      const info = { address, symbol, decimals };
+      setBounded(this.tokenCache, address, info, MAX_CACHE_ENTRIES);
+      return info;
     } catch {
-      // Unknown token interface: amounts are then shown in base units.
+      // Unknown token interface or transient RPC error: fall back to base units without poisoning cache.
+      return { address, symbol: 'UNKNOWN', decimals: 0 };
     }
-    const info = { address, symbol, decimals };
-    this.tokenCache.set(address, info);
-    return info;
   }
 
   async getBlockTimestamp(blockNumber: number): Promise<number> {
@@ -167,7 +187,7 @@ export class StarknetVaultAdapter implements ChainAdapter {
     if (cached !== undefined) return cached;
     const block = await this.provider.getBlockWithTxHashes(blockNumber);
     const timestamp = block.timestamp;
-    this.blockTimeCache.set(blockNumber, timestamp);
+    setBounded(this.blockTimeCache, blockNumber, timestamp, MAX_CACHE_ENTRIES);
     return timestamp;
   }
 
@@ -180,14 +200,22 @@ export class StarknetVaultAdapter implements ChainAdapter {
   }
 }
 
+interface GuardianConfirmOptions {
+  retryIntervalMs: number;
+  maxRetries: number;
+}
+
 class StarknetGuardian implements GuardianActions {
   readonly address: Address;
   private readonly account: Account;
+  private nextNonce: bigint | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
     private readonly provider: RpcProvider,
     private readonly vaultAddress: Address,
     key: { address: Address; privateKey: string },
+    private readonly confirmOptions: GuardianConfirmOptions,
   ) {
     this.address = normalizeAddress(key.address);
     if (isZeroAddress(this.address)) throw new Error('guardian address is zero');
@@ -195,43 +223,81 @@ class StarknetGuardian implements GuardianActions {
   }
 
   cancelTransfer(id: bigint): Promise<string> {
-    return this.invoke('cancel', [num.toHex(id)]);
+    return this.enqueue(() => this.invoke('cancel', [num.toHex(id)]));
   }
 
   cancelDelayChange(): Promise<string> {
-    return this.invoke('cancel_delay_change', []);
+    return this.enqueue(() => this.invoke('cancel_delay_change', []));
   }
 
   cancelGuardianChange(): Promise<string> {
-    return this.invoke('cancel_guardian_change', []);
+    return this.enqueue(() => this.invoke('cancel_guardian_change', []));
   }
 
-  async waitForConfirmation(txHash: string): Promise<TxOutcome> {
-    let receipt;
-    try {
-      receipt = await this.provider.waitForTransaction(txHash, { retryInterval: 3_000 });
-    } catch {
-      // waitForTransaction throws for reverted or rejected transactions: read the receipt instead.
+  async waitForConfirmation(txHash: string, signal?: AbortSignal): Promise<TxOutcome> {
+    for (let attempt = 0; attempt < this.confirmOptions.maxRetries; attempt += 1) {
+      if (signal?.aborted) return 'unknown';
       try {
-        receipt = await this.provider.getTransactionReceipt(txHash);
+        const receipt = await this.provider.getTransactionReceipt(txHash);
+        if (receipt.isSuccess()) return 'succeeded';
+        if (receipt.isReverted()) return 'reverted';
       } catch {
-        return 'unknown';
+        // Not indexed yet or transient RPC error; retry until maxRetries or abort.
+      }
+      if (attempt + 1 < this.confirmOptions.maxRetries) {
+        try {
+          await sleep(this.confirmOptions.retryIntervalMs, undefined, signal ? { signal } : undefined);
+        } catch {
+          return 'unknown';
+        }
       }
     }
-    if (receipt.isSuccess()) return 'succeeded';
-    if (receipt.isReverted()) return 'reverted';
     return 'unknown';
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  private async fetchRpcNonce(): Promise<bigint> {
+    try {
+      return toFelt(await this.provider.getNonceForAddress(this.address, 'pre_confirmed'));
+    } catch {
+      return toFelt(await this.provider.getNonceForAddress(this.address, 'latest'));
+    }
   }
 
   private async invoke(entrypoint: string, calldata: string[]): Promise<string> {
     // The guardian account can only call these three vault entry points; the target is fixed.
-    const { transaction_hash } = await this.account.execute({
-      contractAddress: this.vaultAddress,
-      entrypoint,
-      calldata,
-    });
-    return transaction_hash;
+    const call = { contractAddress: this.vaultAddress, entrypoint, calldata };
+    const rpcNonce = await this.fetchRpcNonce();
+    const nonce = this.nextNonce !== null && this.nextNonce > rpcNonce ? this.nextNonce : rpcNonce;
+    try {
+      const { transaction_hash } = await this.account.execute(call, { nonce: num.toHex(nonce) });
+      this.nextNonce = nonce + 1n;
+      return transaction_hash;
+    } catch (error) {
+      // If our optimistic nonce drifted from the sequencer, resync once and retry.
+      if (this.nextNonce !== null && /nonce/i.test(error instanceof Error ? error.message : String(error))) {
+        this.nextNonce = null;
+        const fresh = await this.fetchRpcNonce();
+        const { transaction_hash } = await this.account.execute(call, { nonce: num.toHex(fresh) });
+        this.nextNonce = fresh + 1n;
+        return transaction_hash;
+      }
+      throw error;
+    }
   }
+}
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
 }
 
 function first(values: string[]): string {

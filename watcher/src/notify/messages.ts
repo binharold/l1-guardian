@@ -83,7 +83,7 @@ function relative(seconds: number, lang: Language): string {
 }
 
 function when(at: number, ctx: RenderContext): string {
-  const absolute = at - ctx.now > 86_400 ? formatDateTime(at, ctx.timeZone) : formatClock(at, ctx.timeZone);
+  const absolute = Math.abs(at - ctx.now) >= 86_400 ? formatDateTime(at, ctx.timeZone) : formatClock(at, ctx.timeZone);
   return `${absolute} (${ctx.timeZone}) · ${relative(at - ctx.now, ctx.lang)}`;
 }
 
@@ -409,6 +409,9 @@ export interface StartupInfo {
   autoCancel: { enabled: boolean; threshold: number };
   aiExplanations: boolean;
   securityTeams: string[];
+  pendingDelay?: { value: number; readyAt: number } | null;
+  pendingGuardian?: { value: Address; readyAt: number } | null;
+  guardianEscape?: { value: Address; readyAt: number } | null;
 }
 
 export function renderStartup(info: StartupInfo, lang: Language): OutgoingMessage {
@@ -431,6 +434,23 @@ export function renderStartup(info: StartupInfo, lang: Language): OutgoingMessag
     `${b(tr ? 'YZ açıklamaları:' : 'AI explanations:')} ${escapeHtml(info.aiExplanations ? (tr ? 'açık' : 'on') : tr ? 'kapalı (şablon)' : 'off (template)')}`,
     `${b(tr ? 'Güvenlik ekipleri:' : 'Security teams:')} ${escapeHtml(teams)}`,
   ];
+  const pendingNotes: string[] = [];
+  if (info.pendingDelay) {
+    pendingNotes.push(
+      `⏳ ${escapeHtml(tr ? 'Bekleyen gecikme değişikliği' : 'Pending delay change')} → ${escapeHtml(formatDuration(info.pendingDelay.value, lang))}`,
+    );
+  }
+  if (info.pendingGuardian) {
+    pendingNotes.push(
+      `⏳ ${escapeHtml(tr ? 'Bekleyen guardian değişikliği' : 'Pending guardian change')} → ${formatGuardianTarget(info.pendingGuardian.value, lang)}`,
+    );
+  }
+  if (info.guardianEscape) {
+    pendingNotes.push(
+      `🚨 ${escapeHtml(tr ? 'Aktif guardian escape' : 'Active guardian escape')} → ${formatGuardianTarget(info.guardianEscape.value, lang)}`,
+    );
+  }
+  if (pendingNotes.length > 0) lines.push('', ...pendingNotes);
   return { html: lines.join('\n'), buttons: [] };
 }
 
@@ -457,6 +477,8 @@ export interface StatusInfo {
   stale: boolean;
 }
 
+const MAX_STATUS_TRANSFERS = 25;
+
 export function renderStatus(info: StatusInfo, ctx: RenderContext): OutgoingMessage {
   const tr = ctx.lang === 'tr';
   const lines = [
@@ -471,17 +493,91 @@ export function renderStatus(info: StatusInfo, ctx: RenderContext): OutgoingMess
     lines.push(escapeHtml(`⏳ ${tr ? 'Gecikme değişikliği' : 'Delay change'} → ${formatDuration(info.pendingDelay.value, ctx.lang)}, ${relative(info.pendingDelay.readyAt - ctx.now, ctx.lang)}`));
   }
   if (info.pendingGuardian) {
-    lines.push(`⏳ ${escapeHtml(tr ? 'Guardian değişikliği' : 'Guardian change')} → ${code(shortAddress(info.pendingGuardian.value))}, ${escapeHtml(relative(info.pendingGuardian.readyAt - ctx.now, ctx.lang))}`);
+    lines.push(`⏳ ${escapeHtml(tr ? 'Guardian değişikliği' : 'Guardian change')} → ${formatGuardianTarget(info.pendingGuardian.value, ctx.lang)}, ${escapeHtml(relative(info.pendingGuardian.readyAt - ctx.now, ctx.lang))}`);
   }
   if (info.guardianEscape) {
-    lines.push(`🚨 ${escapeHtml(tr ? 'Guardian escape' : 'Guardian escape')} → ${code(shortAddress(info.guardianEscape.value))}, ${escapeHtml(relative(info.guardianEscape.readyAt - ctx.now, ctx.lang))}`);
+    lines.push(`🚨 ${escapeHtml(tr ? 'Guardian escape' : 'Guardian escape')} → ${formatGuardianTarget(info.guardianEscape.value, ctx.lang)}, ${escapeHtml(relative(info.guardianEscape.readyAt - ctx.now, ctx.lang))}`);
   }
   lines.push('', b(tr ? 'Bekleyen transferler' : 'Pending transfers'));
   if (info.transfers.length === 0) lines.push(escapeHtml(tr ? 'Yok.' : 'None.'));
-  for (const view of info.transfers) {
+  const shown = info.transfers.slice(0, MAX_STATUS_TRANSFERS);
+  for (const view of shown) {
     lines.push(
       `• #${escapeHtml(view.requestId)} · ${escapeHtml(formatAmount(view.amount, view.decimals))} ${escapeHtml(view.symbol)} → ${code(shortAddress(view.to))} · ${levelEmoji(view.level)} ${escapeHtml(`${view.score}/100 · ${relative(view.executableAt - ctx.now, ctx.lang)}`)}`,
     );
+  }
+  if (info.transfers.length > shown.length) {
+    const extra = info.transfers.length - shown.length;
+    lines.push(escapeHtml(tr ? `…ve ${extra} bekleyen transfer daha.` : `…and ${extra} more pending transfer(s).`));
+  }
+  return { html: lines.join('\n'), buttons: [] };
+}
+
+export interface HistoryInfo {
+  vault: Address;
+  knownRecipients: number;
+  recent: TransferAlertView[];
+}
+
+export function renderHistory(info: HistoryInfo, ctx: RenderContext): OutgoingMessage {
+  const tr = ctx.lang === 'tr';
+  const lines = [
+    `📜 ${b(tr ? 'Son transferler' : 'Recent transfers')}`,
+    `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(info.vault))}`,
+    `${b(tr ? 'Tanınan alıcılar:' : 'Known recipients:')} ${escapeHtml(String(info.knownRecipients))}`,
+    '',
+  ];
+  if (info.recent.length === 0) {
+    lines.push(escapeHtml(tr ? 'Henüz sonuçlanmış transfer yok.' : 'No completed or cancelled transfers yet.'));
+    return { html: lines.join('\n'), buttons: [] };
+  }
+  for (const view of info.recent.slice(0, 10)) {
+    const badge = view.status === 'executed' ? '✅' : '🛑';
+    const state =
+      view.status === 'executed'
+        ? tr ? 'gerçekleşti' : 'executed'
+        : tr ? `iptal (${cancellerLabel(view.cancelledBy, ctx.lang)})` : `cancelled (${cancellerLabel(view.cancelledBy, ctx.lang)})`;
+    lines.push(
+      `${badge} #${escapeHtml(view.requestId)} · ${escapeHtml(formatAmount(view.amount, view.decimals))} ${escapeHtml(view.symbol)} → ${code(shortAddress(view.to))} · ${escapeHtml(`${state} · ${view.score}/100`)}`,
+    );
+  }
+  return { html: lines.join('\n'), buttons: [] };
+}
+
+export interface ActiveSecurityAlertSummary {
+  team: string;
+  id: string;
+  severity: AlertSeverity;
+  title: string;
+  addressCount: number;
+  tokenCount: number;
+  expiresAt: number;
+}
+
+export function renderActiveAlerts(
+  alerts: readonly ActiveSecurityAlertSummary[],
+  trustedTeams: readonly string[],
+  ctx: RenderContext,
+): OutgoingMessage {
+  const tr = ctx.lang === 'tr';
+  const teamsText = trustedTeams.length > 0 ? trustedTeams.join(', ') : tr ? 'yok' : 'none';
+  const lines = [
+    `🛡️ ${b(tr ? 'Aktif güvenlik uyarıları' : 'Active security alerts')}`,
+    `${b(tr ? 'Güvenilen ekipler:' : 'Trusted teams:')} ${escapeHtml(teamsText)}`,
+    '',
+  ];
+  if (alerts.length === 0) {
+    lines.push(escapeHtml(tr ? 'Aktif uyarı yok.' : 'No active security alerts.'));
+    return { html: lines.join('\n'), buttons: [] };
+  }
+  for (const alert of alerts.slice(0, 15)) {
+    lines.push(
+      `${levelEmoji(alert.severity)} ${b(alert.team)} · ${escapeHtml(stripLinks(alert.title))} (${escapeHtml(alert.id)})`,
+      `  ${escapeHtml(tr ? `${alert.addressCount} adres, ${alert.tokenCount} token · bitiş:` : `${alert.addressCount} address(es), ${alert.tokenCount} token(s) · ends`)} ${escapeHtml(relative(alert.expiresAt - ctx.now, ctx.lang))}`,
+    );
+  }
+  if (alerts.length > 15) {
+    lines.push(escapeHtml(tr ? `…ve ${alerts.length - 15} uyarı daha.` : `…and ${alerts.length - 15} more alert(s).`));
   }
   return { html: lines.join('\n'), buttons: [] };
 }
@@ -493,15 +589,26 @@ export function renderHelp(lang: Language): OutgoingMessage {
           `🛡️ ${b('L1 Guardian')}`,
           escapeHtml('Kasandan çıkan her transferi izler, riskini puanlar ve gerçekleşmeden önce seni uyarır.'),
           escapeHtml('/status — kasa durumu ve bekleyen transferler'),
+          escapeHtml('/history — son gerçekleşen ve iptal edilen transferler'),
+          escapeHtml('/alerts — aktif güvenlik ekibi uyarıları'),
           escapeHtml('Bu bot asla seed phrase, özel anahtar veya şifre istemez.'),
         ].join('\n')
       : [
           `🛡️ ${b('L1 Guardian')}`,
           escapeHtml('Watches every transfer leaving your vault, scores its risk and warns you before it executes.'),
           escapeHtml('/status — vault status and pending transfers'),
+          escapeHtml('/history — recent executed and cancelled transfers'),
+          escapeHtml('/alerts — active verified security team alerts'),
           escapeHtml('This bot never asks for a seed phrase, private key or password.'),
         ].join('\n');
   return { html, buttons: [] };
+}
+
+function formatGuardianTarget(address: Address, lang: Language): string {
+  if (isZeroAddress(address)) {
+    return escapeHtml(lang === 'tr' ? 'yok (guardian kaldırılacak)' : 'none (remove guardian)');
+  }
+  return code(shortAddress(address));
 }
 
 /** Short texts shown as the answer to a button press (≤ 200 characters). */
