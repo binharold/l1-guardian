@@ -281,6 +281,20 @@ Optional features (all documented in [`watcher/.env.example`](watcher/.env.examp
 
 ---
 
+## 🌐 Web Showcase & Netlify Deploy
+
+The [`web/`](web/) directory contains a zero-build, strict-CSP static site with:
+- **Interactive Theft & Risk Simulator** (EN/TR) running the exact deterministic rule weights in the browser
+- **Read-Only Starknet Sepolia Vault Inspector** querying any `DelayedVault` over JSON-RPC (no keys, no wallet)
+
+[![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/binharold/l1-guardian)
+
+Or connect this repository directly in [Netlify](https://app.netlify.com/) — [`netlify.toml`](netlify.toml) automatically publishes `web/` with strict security headers.
+
+> **Note:** The static web app runs on Netlify; the 24/7 watcher service (`watcher/`) runs on Node.js or Docker so it can maintain a persistent Telegram long-poll loop and local `0600` state.
+
+---
+
 ## 📁 Repository Layout
 
 ```text
@@ -297,7 +311,9 @@ l1-guardian/
 │   │   └── state/      Atomic 0600 JSON state persistence & history tracking
 │   ├── scripts/        demo, sign-alert, telegram-chat-id
 │   └── test/           Unit, JSON-RPC integration, and end-to-end test suites
-├── docs/               ARCHITECTURE.md, THREAT_MODEL.md, GRANT_APPLICATION.md
+├── web/                Netlify-ready showcase, interactive theft simulator & read-only vault inspector
+├── docs/               ARCHITECTURE.md, THREAT_MODEL.md
+├── netlify.toml        Static deploy & CSP security headers for Netlify
 └── .github/workflows/  CI for Cairo (fmt, build, test) and watcher (Node 22 & 24 + demo smoke)
 ```
 
@@ -320,10 +336,10 @@ l1-guardian/
 | Milestone | Scope |
 |---|---|
 | **M1** | Public Starknet Sepolia deployment, hosted beta watcher, onboarding guide, measured alert latency |
-| **M2** | Beta AI explanations with CI injection test set, live Vigilance alert feed, read-only web dashboard |
+| **M2** | Beta AI explanations with CI injection test set, live Vigilance alert feed, expanded web dashboard |
 | **M3** | Native Starknet L1 testnet `ChainAdapter`, open-source wallet SDK (for wallets like Ready / Braavos), audit preparation |
 
-L1 Guardian is built as **shared open-source security infrastructure** that wallets can embed — not another competing wallet. See [docs/GRANT_APPLICATION.md](docs/GRANT_APPLICATION.md).
+L1 Guardian is built as **shared open-source security infrastructure** that wallets can embed — not another competing wallet.
 
 ---
 

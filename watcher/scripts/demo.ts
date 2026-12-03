@@ -1,5 +1,5 @@
 /**
- * `npm run demo`: a simulated theft, end to end, for review and for the grant video.
+ * `npm run demo`: a simulated theft, end to end, for review and live walkthroughs.
  *
  * The real GuardianService, risk engine, policy, message renderer and explainer run against an
  * in-memory vault that follows DelayedVault's rules. Telegram messages are printed to the
