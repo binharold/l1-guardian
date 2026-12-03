@@ -317,14 +317,21 @@
                   type="url"
                   id="insp-rpc"
                   class="mono"
-                  value="https://starknet-sepolia-rpc.publicnode.com"
-                  placeholder="https://starknet-sepolia-rpc.publicnode.com"
+                  value="https://starknet-sepolia.drpc.org"
+                  placeholder="https://starknet-sepolia.drpc.org"
                   required
                 />
               </div>
               <div class="field">
                 <label for="insp-vault" data-i18n="inspVaultLabel">DelayedVault Address</label>
-                <input type="text" id="insp-vault" class="mono" placeholder="0x0..." required />
+                <input
+                  type="text"
+                  id="insp-vault"
+                  class="mono"
+                  value="0x0603370b47109ae8b61a69ba1cc0405ae98907261d2d016013577b1213bb1323"
+                  placeholder="0x0603370b47109ae8b61a69ba1cc0405ae98907261d2d016013577b1213bb1323"
+                  required
+                />
               </div>
               <button type="submit" class="btn btn-primary" id="insp-submit-btn" data-i18n="inspBtnInspect">
                 Inspect Live Vault

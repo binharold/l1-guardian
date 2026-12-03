@@ -340,8 +340,21 @@ l1-guardian/
 | **Cairo contracts** (`snforge test`) | **45 tests** | Access control, transfer delays, settings changes, emergency freeze/unfreeze & rogue-guardian auto-unfreeze, guardian escape & mutual cleanup, raw RPC event layouts, delay fuzzing |
 | **Watcher** (`npm test`) | **131 tests** | Risk rules (cold-start, dust-probe warming, rolling 24h & split-drain), dust-spam gas guard, `/freeze` command, multi-RPC failover, heartbeat/secret redaction, prompt-injection sanitizer, Telegram auth & abortable polling, atomic state persistence, Starknet JSON-RPC adapter, and full E2E theft scenarios |
 | **Demo smoke test** | CI | Runs `npm run demo -- --pace 0` on every push (Node 22 & 24) asserting `0 STRK` stolen |
+| **Live Starknet Sepolia E2E** | Verified on-chain | Real `DelayedVault` declared & deployed on Sepolia; live `49.5 / 50 STRK` theft request detected, scored `95/100 CRITICAL`, and auto-cancelled on-chain by the separate cancel-only guardian (`0 STRK` stolen) |
 
-> **Verification scope:** All contract, JSON-RPC, Telegram, and Claude paths are tested against local fakes/emulators in CI. Live Sepolia deployment, live Telegram Bot API, and live Claude API verification are scheduled for M1–M2.
+### 🔗 Verified Live on Starknet Sepolia
+
+You can inspect this live deployment directly on [Voyager](https://sepolia.voyager.online/contract/0x0603370b47109ae8b61a69ba1cc0405ae98907261d2d016013577b1213bb1323) or with one click in the [Web Vault Inspector](https://binharold.github.io/l1-guardian/#inspector):
+
+| Artifact | Starknet Sepolia Link |
+|---|---|
+| **Deployed `DelayedVault`** (`delay = 3600s`, `50 STRK` balance) | [`0x0603370b…13bb1323`](https://sepolia.voyager.online/contract/0x0603370b47109ae8b61a69ba1cc0405ae98907261d2d016013577b1213bb1323) |
+| **Declared `DelayedVault` Class** (Sierra `1.10.0`) | [`0x0690503e…265b392`](https://sepolia.voyager.online/class/0x0690503e083ed83f9fc81acd36b8c54fb535a124177921eea6d7bb6c5265b392) |
+| **Cancel-Only Guardian Account** (separate from owner) | [`0x03775d0d…02a64ce1`](https://sepolia.voyager.online/contract/0x03775d0d729b04900e381581a8b6ee24ed7fef687694ec917e6c703602a64ce1) |
+| **Theft Request (`49.5 STRK` → `0x000dead…beef`, block `19098175`)** | [`0x053f546d…896ecb0b`](https://sepolia.voyager.online/tx/0x053f546d3d1e407b7751aa669763111bddf7853aacb70dfbaa166c4a896ecb0b) |
+| **Watcher Auto-Cancel (`95/100 CRITICAL`, block `19098200`, `0 STRK` stolen)** | [`0x001ba054…26b6d4db1`](https://sepolia.voyager.online/tx/0x001ba05424112db82c9eb202506619dcef6e1411a25b2d10bfaf22bf26b6d4db1) |
+
+> **Verification scope:** Contract deployment, live JSON-RPC event polling, risk scoring, and real guardian auto-cancel are verified on Starknet Sepolia above. Live Telegram Bot API and live Claude API calls remain verified against local test doubles in CI.
 
 ---
 
