@@ -1,17 +1,15 @@
 <div align="center">
 
-# 🛡️ L1 Guardian
+<img src="docs/assets/banner.jpg" alt="L1 Guardian — Deliberation is the lock. L1 Guardian is the alarm system." width="100%" />
 
-**Deliberation is the lock. L1 Guardian is the alarm system.**
-
-An open-source, cancel-only security watcher and timelocked Cairo vault for **Starknet** — built for **Starknet L1 Deliberation & Vigilance**.
+<p>An open-source, cancel-only security watcher and timelocked Cairo vault for <strong>Starknet</strong> — built for <strong>Starknet L1 Deliberation &amp; Vigilance</strong>.</p>
 
 [![CI](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Cairo](https://img.shields.io/badge/Cairo-Scarb%202.22.0-orange.svg)](contracts/Scarb.toml)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](watcher/package.json)
 
-[Demo](#-try-the-zero-setup-demo) · [How It Works](#-how-it-works) · [Risk Engine](#-transparent-risk-scoring) · [Security Model](#-security-model) · [Quick Start](#-quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Threat Model](docs/THREAT_MODEL.md)
+[Demo](#-try-the-zero-setup-demo) · [How It Works](#-how-it-works) · [Risk Engine](#-transparent-risk-scoring) · [Security Model](#-security-model) · [Web Showcase](#-web-showcase--netlify-deploy) · [Quick Start](#-quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Threat Model](docs/THREAT_MODEL.md)
 
 </div>
 
@@ -29,6 +27,10 @@ Self-custody usually fails in a single second: a key leaks through malware, phis
 Starknet L1 introduces **Deliberation** as a protocol rule — every outgoing transfer waits for a user-chosen delay before it executes. **A delay buys time, but only if someone is watching the clock.** A theft requested at `03:12` with a 1-hour or 6-hour delay still finishes before the victim wakes up.
 
 L1 Guardian watches your vault 24/7 by its **public address**, scores every pending transfer with deterministic rules, alerts you on Telegram in **English or Turkish**, lets you cancel with **one tap**, and — if you opt in — automatically stops critical-risk transfers using a **cancel-only guardian key**.
+
+<p align="center">
+  <img src="docs/assets/scenario.jpg" alt="How L1 Guardian stops a 03:12 vault drain: 118,000 STRK requested, scored 95/100, cancelled by guardian with 0 STRK stolen" width="100%" />
+</p>
 
 ### Mapping to Starknet L1's Four Security Rules
 
@@ -287,6 +289,10 @@ The [`web/`](web/) directory contains a zero-build, strict-CSP static site with:
 - **Interactive Theft & Risk Simulator** (EN/TR) running the exact deterministic rule weights in the browser
 - **Read-Only Starknet Sepolia Vault Inspector** querying any `DelayedVault` over JSON-RPC (no keys, no wallet)
 
+<p align="center">
+  <img src="docs/assets/simulator-ui.png" alt="L1 Guardian interactive web theft simulator showing 03:12 Vault Drain scored 95/100 and live Telegram alert preview" width="100%" />
+</p>
+
 [![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/binharold/l1-guardian)
 
 Or connect this repository directly in [Netlify](https://app.netlify.com/) — [`netlify.toml`](netlify.toml) automatically publishes `web/` with strict security headers.
@@ -312,7 +318,7 @@ l1-guardian/
 │   ├── scripts/        demo, sign-alert, telegram-chat-id
 │   └── test/           Unit, JSON-RPC integration, and end-to-end test suites
 ├── web/                Netlify-ready showcase, interactive theft simulator & read-only vault inspector
-├── docs/               ARCHITECTURE.md, THREAT_MODEL.md
+├── docs/               ARCHITECTURE.md, THREAT_MODEL.md, visual assets (banner, scenario, UI preview)
 ├── netlify.toml        Static deploy & CSP security headers for Netlify
 └── .github/workflows/  CI for Cairo (fmt, build, test) and watcher (Node 22 & 24 + demo smoke)
 ```
