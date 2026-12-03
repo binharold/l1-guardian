@@ -4,12 +4,13 @@
 
 <p>An open-source, cancel-only security watcher and timelocked Cairo vault for <strong>Starknet</strong> — built for <strong>Starknet L1 Deliberation &amp; Vigilance</strong>.</p>
 
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Theft%20Simulator-2563EB?style=flat)](https://binharold.github.io/l1-guardian/)
 [![CI](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml/badge.svg)](https://github.com/binharold/l1-guardian/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Cairo](https://img.shields.io/badge/Cairo-Scarb%202.22.0-orange.svg)](contracts/Scarb.toml)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](watcher/package.json)
 
-[Demo](#-try-the-zero-setup-demo) · [How It Works](#-how-it-works) · [Risk Engine](#-transparent-risk-scoring) · [Security Model](#-security-model) · [Web Showcase](#-web-showcase--netlify-deploy) · [Quick Start](#-quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Threat Model](docs/THREAT_MODEL.md)
+[Live Simulator](https://binharold.github.io/l1-guardian/) · [CLI Demo](#-try-the-zero-setup-demo) · [How It Works](#-how-it-works) · [Risk Engine](#-transparent-risk-scoring) · [Security Model](#-security-model) · [Web Showcase](#-web-showcase--netlify-deploy) · [Quick Start](#-quick-start) · [Architecture](docs/ARCHITECTURE.md) · [Threat Model](docs/THREAT_MODEL.md)
 
 </div>
 
@@ -285,6 +286,8 @@ Optional features (all documented in [`watcher/.env.example`](watcher/.env.examp
 
 ## 🌐 Web Showcase & Netlify Deploy
 
+**Live demo:** **[https://binharold.github.io/l1-guardian/](https://binharold.github.io/l1-guardian/)** (deployed automatically from [`web/`](web/) via GitHub Pages)
+
 The [`web/`](web/) directory contains a zero-build, strict-CSP static site with:
 - **Interactive Theft & Risk Simulator** (EN/TR) running the exact deterministic rule weights in the browser
 - **Read-Only Starknet Sepolia Vault Inspector** querying any `DelayedVault` over JSON-RPC (no keys, no wallet)
@@ -293,11 +296,13 @@ The [`web/`](web/) directory contains a zero-build, strict-CSP static site with:
   <img src="docs/assets/simulator-ui.png" alt="L1 Guardian interactive web theft simulator showing 03:12 Vault Drain scored 95/100 and live Telegram alert preview" width="100%" />
 </p>
 
+Want to self-host on Netlify?
+
 [![Deploy to Netlify](https://www.netlify.com/img/deploy/button.svg)](https://app.netlify.com/start/deploy?repository=https://github.com/binharold/l1-guardian)
 
 Or connect this repository directly in [Netlify](https://app.netlify.com/) — [`netlify.toml`](netlify.toml) automatically publishes `web/` with strict security headers.
 
-> **Note:** The static web app runs on Netlify; the 24/7 watcher service (`watcher/`) runs on Node.js or Docker so it can maintain a persistent Telegram long-poll loop and local `0600` state.
+> **Note:** The static web app runs on GitHub Pages or Netlify; the 24/7 watcher service (`watcher/`) runs on Node.js or Docker so it can maintain a persistent Telegram long-poll loop and local `0600` state.
 
 ---
 
