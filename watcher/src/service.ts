@@ -177,6 +177,13 @@ export class GuardianService {
       await this.safeSend(renderGuardianInactive(this.settings.guardian, guardian.address, this.options.language));
     }
     await this.save();
+    if (guardian) {
+      for (const { id, view } of Object.values(this.state.alerts)) {
+        if (view.status === 'cancel-submitted' && view.cancelTx) {
+          this.track(this.confirm(id, view.cancelTx.hash));
+        }
+      }
+    }
   }
 
   /** One polling round: security feed, all new chain events, reminders, retries. */
@@ -500,7 +507,7 @@ export class GuardianService {
     await this.lock.run(async () => {
       const record = this.state.alerts[alertId];
       // The chain event may already have settled it.
-      if (!record || record.view.status !== 'cancel-submitted') return;
+      if (!record || record.view.status !== 'cancel-submitted' || record.view.cancelTx?.hash !== hash) return;
       const view = record.view;
       if (outcome === 'succeeded') {
         view.status = 'cancelled';

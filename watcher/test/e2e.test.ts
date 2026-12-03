@@ -7,12 +7,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { signAlert } from '../src/alerts/feed.js';
-import { ClaudeExplainer } from '../src/explain/explainer.js';
+import { ClaudeExplainer, TemplateExplainer } from '../src/explain/explainer.js';
 import { silentLogger } from '../src/log.js';
 import { toPlainText } from '../src/notify/messages.js';
 import { RecordingNotifier, type MessageRef, type OutgoingMessage } from '../src/notify/notifier.js';
 import { TelegramClient, TelegramPoller } from '../src/notify/telegram.js';
-import { SafetyError } from '../src/service.js';
+import { GuardianService, SafetyError } from '../src/service.js';
 import { MemoryStateStore } from '../src/state/store.js';
 import {
   buttonTexts,
@@ -345,8 +345,6 @@ describe('end to end', () => {
     const sent = world.notifier.messages.length;
 
     const notifier = new RecordingNotifier();
-    const { GuardianService } = await import('../src/service.js');
-    const { TemplateExplainer } = await import('../src/explain/explainer.js');
     const restarted = new GuardianService(
       {
         adapter: world.adapter,
@@ -362,6 +360,40 @@ describe('end to end', () => {
     await restarted.tick();
     assert.equal(notifier.messages.length, 0);
     assert.equal(world.notifier.messages.length, sent);
+  });
+
+  it('recovers a reverted cancel after restart without submitting another transaction', async ({ mock }) => {
+    const world = await createWorld();
+    const guardian = world.adapter.guardian;
+    assert.ok(guardian);
+    const submit = mock.method(guardian, 'cancelTransfer', async () => '0x123');
+    world.adapter.confirmationOutcome = 'unknown';
+    const id = stealAt(world, '2026-12-05T03:12');
+    await tick(world);
+    const { record } = alertFor(world, id);
+    const messageId = record.message!.messageId;
+    await world.service.handleCallback(world.notifier.press(messageId, '🛑 Cancel'));
+    await world.service.settle();
+    assert.equal(record.view.status, 'cancel-submitted');
+
+    world.adapter.confirmationOutcome = 'reverted';
+    const restarted = new GuardianService(
+      {
+        adapter: world.adapter,
+        notifier: world.notifier,
+        explainer: new TemplateExplainer(),
+        store: world.store,
+        log: silentLogger,
+        clock: () => world.vault.now,
+      },
+      world.options,
+    );
+    await restarted.start();
+    await restarted.settle();
+
+    assert.equal(restarted.snapshot.alerts[record.id]?.view.status, 'pending');
+    assert.ok(buttonTexts(world.notifier.get(messageId)).includes('🛑 Cancel'));
+    assert.equal(submit.mock.callCount(), 1);
   });
 
   it('sends one reminder shortly before an unconfirmed high-risk transfer executes', async () => {
