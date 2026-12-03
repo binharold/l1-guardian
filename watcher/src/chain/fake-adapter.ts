@@ -33,6 +33,8 @@ export class FakeVault {
   private pendingDelay: { value: number; readyAt: number } | null = null;
   private pendingGuardian: { value: Address; readyAt: number } | null = null;
   private escape: { value: Address; readyAt: number } | null = null;
+  private frozen = false;
+  private pendingUnfreeze: number | null = null;
   private block = 1_000;
   private txCounter = 0;
 
@@ -73,6 +75,7 @@ export class FakeVault {
 
   requestTransfer(caller: string, token: string, to: string, amount: bigint): bigint {
     this.assertOwner(caller);
+    if (this.frozen) throw new Error('Vault: vault is frozen');
     if (isZeroAddress(normalizeAddress(token))) throw new Error('Vault: token is zero');
     if (isZeroAddress(normalizeAddress(to))) throw new Error('Vault: recipient is zero');
     if (amount === 0n) throw new Error('Vault: amount is zero');
@@ -100,6 +103,7 @@ export class FakeVault {
 
   execute(caller: string, id: bigint): void {
     this.assertOwner(caller);
+    if (this.frozen) throw new Error('Vault: vault is frozen');
     const request = this.read(id);
     if (request.status !== 'pending') throw new Error('Vault: request not pending');
     if (this.now < request.executableAt) throw new Error('Vault: delay not elapsed');
@@ -189,6 +193,11 @@ export class FakeVault {
     this.guardian = this.escape.value;
     this.escape = null;
     this.pendingGuardian = null;
+    if (this.frozen) {
+      this.frozen = false;
+      this.pendingUnfreeze = null;
+      this.mine({ kind: 'VaultUnfrozen', by: this.owner });
+    }
     this.mine({ kind: 'GuardianEscaped', oldGuardian, newGuardian: this.guardian });
   }
 
@@ -197,6 +206,38 @@ export class FakeVault {
     if (!this.escape) throw new Error('Vault: no pending escape');
     this.escape = null;
     this.mine({ kind: 'GuardianEscapeCancelled', by: this.owner });
+  }
+
+  freeze(caller: string): void {
+    const by = this.assertOwnerOrGuardian(caller);
+    if (this.frozen) throw new Error('Vault: already frozen');
+    this.frozen = true;
+    this.pendingUnfreeze = null;
+    this.mine({ kind: 'VaultFrozen', by });
+  }
+
+  proposeUnfreeze(caller: string): void {
+    this.assertOwner(caller);
+    if (!this.frozen) throw new Error('Vault: not frozen');
+    this.pendingUnfreeze = this.now + this.delay;
+    this.mine({ kind: 'UnfreezeProposed', readyAt: this.pendingUnfreeze });
+  }
+
+  applyUnfreeze(caller: string): void {
+    this.assertOwner(caller);
+    if (!this.frozen) throw new Error('Vault: not frozen');
+    if (this.pendingUnfreeze === null) throw new Error('Vault: no pending unfreeze');
+    if (this.now < this.pendingUnfreeze) throw new Error('Vault: unfreeze not ready');
+    this.frozen = false;
+    this.pendingUnfreeze = null;
+    this.mine({ kind: 'VaultUnfrozen', by: this.owner });
+  }
+
+  cancelUnfreeze(caller: string): void {
+    const by = this.assertOwnerOrGuardian(caller);
+    if (this.pendingUnfreeze === null) throw new Error('Vault: no pending unfreeze');
+    this.pendingUnfreeze = null;
+    this.mine({ kind: 'UnfreezeCancelled', by });
   }
 
   // ---------------------------------------------------------------------- views
@@ -213,6 +254,8 @@ export class FakeVault {
       pendingDelay: this.pendingDelay ? { ...this.pendingDelay } : null,
       pendingGuardian: this.pendingGuardian ? { ...this.pendingGuardian } : null,
       guardianEscape: this.escape ? { ...this.escape } : null,
+      frozen: this.frozen,
+      pendingUnfreeze: this.pendingUnfreeze,
     };
   }
 
@@ -342,6 +385,18 @@ export class FakeChainAdapter implements ChainAdapter {
         adapter.guardianCalls.push({ method: 'cancel_guardian_change' });
         adapter.maybeFailTx();
         vault.cancelGuardianChange(address);
+        return lastTx();
+      },
+      async freezeVault() {
+        adapter.guardianCalls.push({ method: 'freeze' });
+        adapter.maybeFailTx();
+        vault.freeze(address);
+        return lastTx();
+      },
+      async cancelUnfreeze() {
+        adapter.guardianCalls.push({ method: 'cancel_unfreeze' });
+        adapter.maybeFailTx();
+        vault.cancelUnfreeze(address);
         return lastTx();
       },
       async waitForConfirmation(): Promise<TxOutcome> {

@@ -18,6 +18,8 @@ const MAX_CACHE_ENTRIES = 1_000;
 
 export interface StarknetAdapterOptions {
   rpcUrl: string;
+  /** Optional backup RPC endpoints tried automatically when the active RPC fails. */
+  rpcFallbackUrls?: readonly string[];
   vaultAddress: Address;
   network?: string;
   /** First block to scan when there is no cursor yet. Defaults to the current head (no backfill). */
@@ -37,6 +39,7 @@ export interface StarknetAdapterOptions {
   /** Injected for tests. */
   provider?: RpcProvider;
   onDecodeError?: (error: Error) => void;
+  onRpcFailover?: (fromIndex: number, toIndex: number, error: Error) => void;
 }
 
 /** `ChainAdapter` for a `DelayedVault` deployed on today's Starknet, via JSON-RPC polling. */
@@ -44,34 +47,72 @@ export class StarknetVaultAdapter implements ChainAdapter {
   readonly network: string;
   readonly vaultAddress: Address;
   readonly guardian: GuardianActions | undefined;
-  private readonly provider: RpcProvider;
+  private readonly providers: RpcProvider[];
+  private activeProviderIndex = 0;
   private readonly startBlock: number | undefined;
   private readonly chunkSize: number;
   private readonly maxBlockRange: number;
   private readonly txUrlTemplate: string | undefined;
   private readonly onDecodeError: (error: Error) => void;
+  private readonly onRpcFailover: (fromIndex: number, toIndex: number, error: Error) => void;
   private readonly tokenCache = new Map<Address, TokenInfo>();
   private readonly blockTimeCache = new Map<number, number>();
 
   constructor(options: StarknetAdapterOptions) {
     this.network = options.network ?? 'starknet';
     this.vaultAddress = normalizeAddress(options.vaultAddress);
-    this.provider = options.provider ?? new RpcProvider({ nodeUrl: options.rpcUrl });
+    this.providers = options.provider
+      ? [options.provider]
+      : [options.rpcUrl, ...(options.rpcFallbackUrls ?? [])].map((nodeUrl) => new RpcProvider({ nodeUrl }));
     this.startBlock = options.startBlock;
     this.chunkSize = options.chunkSize ?? 100;
     this.maxBlockRange = options.maxBlockRange ?? 5_000;
     this.txUrlTemplate = options.txUrlTemplate;
     this.onDecodeError = options.onDecodeError ?? (() => {});
+    this.onRpcFailover = options.onRpcFailover ?? (() => {});
     this.guardian = options.guardian
-      ? new StarknetGuardian(this.provider, this.vaultAddress, options.guardian, {
-          retryIntervalMs: options.confirmRetryIntervalMs ?? 3_000,
-          maxRetries: options.confirmMaxRetries ?? 60,
-        })
+      ? new StarknetGuardian(
+          () => this.currentProvider(),
+          this.vaultAddress,
+          options.guardian,
+          {
+            retryIntervalMs: options.confirmRetryIntervalMs ?? 3_000,
+            maxRetries: options.confirmMaxRetries ?? 60,
+          },
+        )
       : undefined;
   }
 
+  private currentProvider(): RpcProvider {
+    return this.providers[this.activeProviderIndex]!;
+  }
+
+  /** Runs an RPC read against the active provider, failing over across configured backups on error. */
+  private async withFailover<T>(fn: (provider: RpcProvider) => Promise<T>): Promise<T> {
+    let lastError: unknown;
+    const total = this.providers.length;
+    const startIndex = this.activeProviderIndex;
+    for (let offset = 0; offset < total; offset += 1) {
+      const idx = (startIndex + offset) % total;
+      try {
+        const result = await fn(this.providers[idx]!);
+        if (idx !== this.activeProviderIndex) {
+          this.activeProviderIndex = idx;
+        }
+        return result;
+      } catch (error) {
+        lastError = error;
+        if (offset + 1 < total) {
+          const nextIdx = (startIndex + offset + 1) % total;
+          this.onRpcFailover(idx, nextIdx, error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+    }
+    throw lastError;
+  }
+
   async fetchEvents(cursor: Cursor | null): Promise<EventBatch> {
-    const head = await this.provider.getBlockNumber();
+    const head = await this.withFailover((p) => p.getBlockNumber());
     const from = cursor ? cursor.lastBlock + 1 : (this.startBlock ?? head);
     if (from > head) {
       return { events: [], cursor: { lastBlock: from - 1 }, caughtUp: true };
@@ -84,13 +125,15 @@ export class StarknetVaultAdapter implements ChainAdapter {
     const perTx = new Map<string, number>();
     let continuationToken: string | undefined;
     do {
-      const page = await this.provider.getEvents({
-        address: this.vaultAddress,
-        from_block: { block_number: from },
-        to_block: { block_number: to },
-        chunk_size: this.chunkSize,
-        ...(continuationToken ? { continuation_token: continuationToken } : {}),
-      });
+      const page = await this.withFailover((p) =>
+        p.getEvents({
+          address: this.vaultAddress,
+          from_block: { block_number: from },
+          to_block: { block_number: to },
+          chunk_size: this.chunkSize,
+          ...(continuationToken ? { continuation_token: continuationToken } : {}),
+        }),
+      );
       for (const event of page.events) {
         const seen = perTx.get(event.transaction_hash) ?? 0;
         perTx.set(event.transaction_hash, seen + 1);
@@ -129,6 +172,11 @@ export class StarknetVaultAdapter implements ChainAdapter {
       this.call(this.vaultAddress, 'get_pending_guardian'),
       this.call(this.vaultAddress, 'get_guardian_escape'),
     ]);
+    // Freeze views are optional for backwards compatibility with earlier DelayedVault deployments.
+    const [frozenRaw, pendingUnfreezeRaw] = await Promise.all([
+      this.call(this.vaultAddress, 'is_frozen').catch(() => null),
+      this.call(this.vaultAddress, 'get_pending_unfreeze').catch(() => null),
+    ]);
     const pair = (felts: string[]) => {
       if (felts.length !== 2) throw new Error('expected 2 felts');
       return { value: felts[0] as string, readyAt: toSafeNumber(felts[1] as string) };
@@ -136,6 +184,9 @@ export class StarknetVaultAdapter implements ChainAdapter {
     const pd = pair(pendingDelay);
     const pg = pair(pendingGuardian);
     const ge = pair(escape);
+    const frozen = frozenRaw !== null && frozenRaw.length >= 1 ? toFelt(frozenRaw[0] as string) !== 0n : false;
+    const unfreezeAt =
+      pendingUnfreezeRaw !== null && pendingUnfreezeRaw.length >= 1 ? toSafeNumber(pendingUnfreezeRaw[0] as string) : 0;
     return {
       owner: normalizeAddress(first(owner)),
       guardian: normalizeAddress(first(guardian)),
@@ -145,6 +196,8 @@ export class StarknetVaultAdapter implements ChainAdapter {
         pg.readyAt === 0 ? null : { value: normalizeAddress(pg.value), readyAt: pg.readyAt },
       guardianEscape:
         ge.readyAt === 0 ? null : { value: normalizeAddress(ge.value), readyAt: ge.readyAt },
+      frozen,
+      pendingUnfreeze: unfreezeAt === 0 ? null : unfreezeAt,
     };
   }
 
@@ -185,7 +238,7 @@ export class StarknetVaultAdapter implements ChainAdapter {
   async getBlockTimestamp(blockNumber: number): Promise<number> {
     const cached = this.blockTimeCache.get(blockNumber);
     if (cached !== undefined) return cached;
-    const block = await this.provider.getBlockWithTxHashes(blockNumber);
+    const block = await this.withFailover((p) => p.getBlockWithTxHashes(blockNumber));
     const timestamp = block.timestamp;
     setBounded(this.blockTimeCache, blockNumber, timestamp, MAX_CACHE_ENTRIES);
     return timestamp;
@@ -196,7 +249,7 @@ export class StarknetVaultAdapter implements ChainAdapter {
   }
 
   private async call(contractAddress: Address, entrypoint: string, calldata: string[] = []) {
-    return this.provider.callContract({ contractAddress, entrypoint, calldata }, 'latest');
+    return this.withFailover((p) => p.callContract({ contractAddress, entrypoint, calldata }, 'latest'));
   }
 }
 
@@ -207,19 +260,32 @@ interface GuardianConfirmOptions {
 
 class StarknetGuardian implements GuardianActions {
   readonly address: Address;
-  private readonly account: Account;
+  private readonly privateKey: string;
+  private cachedProvider: RpcProvider;
+  private account: Account;
   private nextNonce: bigint | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(
-    private readonly provider: RpcProvider,
+    private readonly getProvider: () => RpcProvider,
     private readonly vaultAddress: Address,
     key: { address: Address; privateKey: string },
     private readonly confirmOptions: GuardianConfirmOptions,
   ) {
     this.address = normalizeAddress(key.address);
     if (isZeroAddress(this.address)) throw new Error('guardian address is zero');
-    this.account = new Account({ provider, address: this.address, signer: key.privateKey });
+    this.privateKey = key.privateKey;
+    this.cachedProvider = getProvider();
+    this.account = new Account({ provider: this.cachedProvider, address: this.address, signer: this.privateKey });
+  }
+
+  private activeAccount(): { provider: RpcProvider; account: Account } {
+    const provider = this.getProvider();
+    if (this.cachedProvider !== provider) {
+      this.cachedProvider = provider;
+      this.account = new Account({ provider, address: this.address, signer: this.privateKey });
+    }
+    return { provider, account: this.account };
   }
 
   cancelTransfer(id: bigint): Promise<string> {
@@ -234,11 +300,19 @@ class StarknetGuardian implements GuardianActions {
     return this.enqueue(() => this.invoke('cancel_guardian_change', []));
   }
 
+  freezeVault(): Promise<string> {
+    return this.enqueue(() => this.invoke('freeze', []));
+  }
+
+  cancelUnfreeze(): Promise<string> {
+    return this.enqueue(() => this.invoke('cancel_unfreeze', []));
+  }
+
   async waitForConfirmation(txHash: string, signal?: AbortSignal): Promise<TxOutcome> {
     for (let attempt = 0; attempt < this.confirmOptions.maxRetries; attempt += 1) {
       if (signal?.aborted) return 'unknown';
       try {
-        const receipt = await this.provider.getTransactionReceipt(txHash);
+        const receipt = await this.getProvider().getTransactionReceipt(txHash);
         if (receipt.isSuccess()) return 'succeeded';
         if (receipt.isReverted()) return 'reverted';
       } catch {
@@ -261,29 +335,30 @@ class StarknetGuardian implements GuardianActions {
     return run;
   }
 
-  private async fetchRpcNonce(): Promise<bigint> {
+  private async fetchRpcNonce(provider: RpcProvider): Promise<bigint> {
     try {
-      return toFelt(await this.provider.getNonceForAddress(this.address, 'pre_confirmed'));
+      return toFelt(await provider.getNonceForAddress(this.address, 'pre_confirmed'));
     } catch {
-      return toFelt(await this.provider.getNonceForAddress(this.address, 'latest'));
+      return toFelt(await provider.getNonceForAddress(this.address, 'latest'));
     }
   }
 
   private async invoke(entrypoint: string, calldata: string[]): Promise<string> {
-    // The guardian account can only call these three vault entry points; the target is fixed.
+    // The guardian account can only call stop/freeze vault entry points; the target is fixed.
+    const { provider, account } = this.activeAccount();
     const call = { contractAddress: this.vaultAddress, entrypoint, calldata };
-    const rpcNonce = await this.fetchRpcNonce();
+    const rpcNonce = await this.fetchRpcNonce(provider);
     const nonce = this.nextNonce !== null && this.nextNonce > rpcNonce ? this.nextNonce : rpcNonce;
     try {
-      const { transaction_hash } = await this.account.execute(call, { nonce: num.toHex(nonce) });
+      const { transaction_hash } = await account.execute(call, { nonce: num.toHex(nonce) });
       this.nextNonce = nonce + 1n;
       return transaction_hash;
     } catch (error) {
       // If our optimistic nonce drifted from the sequencer, resync once and retry.
       if (this.nextNonce !== null && /nonce/i.test(error instanceof Error ? error.message : String(error))) {
         this.nextNonce = null;
-        const fresh = await this.fetchRpcNonce();
-        const { transaction_hash } = await this.account.execute(call, { nonce: num.toHex(fresh) });
+        const fresh = await this.fetchRpcNonce(provider);
+        const { transaction_hash } = await account.execute(call, { nonce: num.toHex(fresh) });
         this.nextNonce = fresh + 1n;
         return transaction_hash;
       }

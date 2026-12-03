@@ -43,6 +43,8 @@ pub mod DelayedVault {
         pending_delay: PendingDelay,
         pending_guardian: PendingGuardian,
         guardian_escape: GuardianEscape,
+        frozen: bool,
+        pending_unfreeze: u64,
     }
 
     #[event]
@@ -60,6 +62,10 @@ pub mod DelayedVault {
         GuardianEscapeTriggered: GuardianEscapeTriggered,
         GuardianEscaped: GuardianEscaped,
         GuardianEscapeCancelled: GuardianEscapeCancelled,
+        VaultFrozen: VaultFrozen,
+        UnfreezeProposed: UnfreezeProposed,
+        VaultUnfrozen: VaultUnfrozen,
+        UnfreezeCancelled: UnfreezeCancelled,
     }
 
     /// Raw layout (what off-chain watchers decode):
@@ -144,6 +150,26 @@ pub mod DelayedVault {
         pub by: ContractAddress,
     }
 
+    #[derive(Drop, starknet::Event)]
+    pub struct VaultFrozen {
+        pub by: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct UnfreezeProposed {
+        pub ready_at: u64,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct VaultUnfrozen {
+        pub by: ContractAddress,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    pub struct UnfreezeCancelled {
+        pub by: ContractAddress,
+    }
+
     #[constructor]
     fn constructor(
         ref self: ContractState, owner: ContractAddress, guardian: ContractAddress, delay: u64,
@@ -161,6 +187,7 @@ pub mod DelayedVault {
             ref self: ContractState, token: ContractAddress, to: ContractAddress, amount: u256,
         ) -> u64 {
             self.assert_only_owner();
+            self.assert_not_frozen();
             assert(token.is_non_zero(), errors::ZERO_TOKEN);
             assert(to.is_non_zero(), errors::ZERO_RECIPIENT);
             assert(amount != 0, errors::ZERO_AMOUNT);
@@ -189,6 +216,7 @@ pub mod DelayedVault {
         fn execute(ref self: ContractState, id: u64) {
             // Checks.
             self.assert_only_owner();
+            self.assert_not_frozen();
             let request = self.read_request(id);
             assert(request.status == RequestStatus::Pending, errors::NOT_PENDING);
             assert(get_block_timestamp() >= request.executable_at, errors::TOO_EARLY);
@@ -295,6 +323,15 @@ pub mod DelayedVault {
             self.clear_guardian_escape();
             // A stale guardian proposal must not resurrect after an escape.
             self.clear_pending_guardian();
+            // A rogue guardian must never keep the vault frozen past the escape period.
+            let was_frozen = self.frozen.read();
+            if was_frozen || self.pending_unfreeze.read() != 0 {
+                self.frozen.write(false);
+                self.pending_unfreeze.write(0);
+                if was_frozen {
+                    self.emit(VaultUnfrozen { by: get_caller_address() });
+                }
+            }
             self.emit(GuardianEscaped { old_guardian, new_guardian: escape.new_guardian });
         }
 
@@ -306,6 +343,44 @@ pub mod DelayedVault {
 
             self.clear_guardian_escape();
             self.emit(GuardianEscapeCancelled { by: get_caller_address() });
+        }
+
+        fn freeze(ref self: ContractState) {
+            let caller = self.assert_owner_or_guardian();
+            assert(!self.frozen.read(), errors::ALREADY_FROZEN);
+
+            self.frozen.write(true);
+            self.pending_unfreeze.write(0);
+            self.emit(VaultFrozen { by: caller });
+        }
+
+        fn propose_unfreeze(ref self: ContractState) {
+            self.assert_only_owner();
+            assert(self.frozen.read(), errors::NOT_FROZEN);
+
+            let ready_at = get_block_timestamp() + self.delay.read();
+            self.pending_unfreeze.write(ready_at);
+            self.emit(UnfreezeProposed { ready_at });
+        }
+
+        fn apply_unfreeze(ref self: ContractState) {
+            self.assert_only_owner();
+            assert(self.frozen.read(), errors::NOT_FROZEN);
+            let ready_at = self.pending_unfreeze.read();
+            assert(ready_at != 0, errors::NO_PENDING_UNFREEZE);
+            assert(get_block_timestamp() >= ready_at, errors::UNFREEZE_NOT_READY);
+
+            self.frozen.write(false);
+            self.pending_unfreeze.write(0);
+            self.emit(VaultUnfrozen { by: get_caller_address() });
+        }
+
+        fn cancel_unfreeze(ref self: ContractState) {
+            let caller = self.assert_owner_or_guardian();
+            assert(self.pending_unfreeze.read() != 0, errors::NO_PENDING_UNFREEZE);
+
+            self.pending_unfreeze.write(0);
+            self.emit(UnfreezeCancelled { by: caller });
         }
 
         fn get_request(self: @ContractState, id: u64) -> TransferRequest {
@@ -343,12 +418,24 @@ pub mod DelayedVault {
         fn get_escape_period(self: @ContractState) -> u64 {
             self.escape_period()
         }
+
+        fn is_frozen(self: @ContractState) -> bool {
+            self.frozen.read()
+        }
+
+        fn get_pending_unfreeze(self: @ContractState) -> u64 {
+            self.pending_unfreeze.read()
+        }
     }
 
     #[generate_trait]
     impl InternalImpl of InternalTrait {
         fn assert_only_owner(self: @ContractState) {
             assert(get_caller_address() == self.owner.read(), errors::NOT_OWNER);
+        }
+
+        fn assert_not_frozen(self: @ContractState) {
+            assert(!self.frozen.read(), errors::VAULT_FROZEN);
         }
 
         /// Returns the caller so events can record who cancelled.

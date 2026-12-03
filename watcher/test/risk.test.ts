@@ -68,38 +68,111 @@ describe('risk engine', () => {
     assert.deepEqual(codes(noHistory), []);
   });
 
-  it('flags transfers that take most of the vault balance', () => {
-    const half = assessTransfer(input({ transfer: { amount: 600n * STRK }, vaultBalance: 1_000n * STRK }));
-    assert.deepEqual(half.reasons, [{ code: 'BALANCE_SHARE', points: 15, percent: 60 }]);
-    const all = assessTransfer(input({ transfer: { amount: 950n * STRK }, vaultBalance: 1_000n * STRK }));
+  it('flags transfers that take a large share of the vault balance', () => {
+    const large = assessTransfer(input({ transfer: { amount: 600n * STRK }, vaultBalance: 1_000n * STRK }));
+    assert.deepEqual(large.reasons, [{ code: 'BALANCE_SHARE', points: 20, percent: 60 }]);
+    const all = assessTransfer(input({ transfer: { amount: 900n * STRK }, vaultBalance: 1_000n * STRK }));
     assert.equal(all.reasons.find((r) => r.code === 'BALANCE_SHARE')?.points, 30);
     assert.deepEqual(codes(input({ transfer: { amount: 950n * STRK }, vaultBalance: null })), []);
   });
 
   it('catches split-transfer drains via cumulative pending balance share', () => {
-    // One 49% transfer alone is below the 50% threshold...
-    const single = assessTransfer(input({ transfer: { amount: 490n * STRK }, vaultBalance: 1_000n * STRK }));
+    // One 34% transfer alone is below the 35% threshold...
+    const single = assessTransfer(input({ transfer: { amount: 340n * STRK }, vaultBalance: 1_000n * STRK }));
     assert.equal(single.reasons.find((r) => r.code === 'BALANCE_SHARE'), undefined);
 
-    // ...but a second 49% transfer while the first is still pending totals 98% of the vault.
+    // ...but a second 34% transfer while the first is still pending totals 68% of the vault.
     const split = assessTransfer(
       input({
-        transfer: { amount: 490n * STRK },
+        transfer: { amount: 340n * STRK },
         vaultBalance: 1_000n * STRK,
-        pendingSameTokenAmount: 490n * STRK,
+        pendingSameTokenAmount: 340n * STRK,
       }),
     );
-    assert.deepEqual(split.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 98, cumulative: true }]);
+    assert.deepEqual(split.reasons, [{ code: 'BALANCE_SHARE', points: 20, percent: 68, cumulative: true }]);
 
-    // When a single transfer already hits the top tier (95%), it reports its own share directly.
+    // Three 30% pending transfers hit 90% -> top tier (+30).
+    const splitAll = assessTransfer(
+      input({
+        transfer: { amount: 300n * STRK },
+        vaultBalance: 1_000n * STRK,
+        pendingSameTokenAmount: 600n * STRK,
+      }),
+    );
+    assert.deepEqual(splitAll.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 90, cumulative: true }]);
+
+    // When a single transfer already hits the top tier (90%), it reports its own share directly.
     const alreadyTop = assessTransfer(
       input({
-        transfer: { amount: 950n * STRK },
+        transfer: { amount: 900n * STRK },
         vaultBalance: 1_000n * STRK,
         pendingSameTokenAmount: 100n * STRK,
       }),
     );
-    assert.deepEqual(alreadyTop.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 95 }]);
+    assert.deepEqual(alreadyTop.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 90 }]);
+  });
+
+  it('blocks daytime 49% cold-start drain on a brand-new vault with zero transfer history', () => {
+    const fresh = input({
+      transfer: { to: THIEF, amount: 49_000n * STRK, requestedAt: istanbul('2026-12-02T14:00') },
+      vaultBalance: 100_000n * STRK,
+      history: {
+        knownRecipients: new Set(),
+        pastAmounts: [],
+        recentRequestTimes: [],
+        settingsChanges: [],
+      },
+    });
+    const res = assessTransfer(fresh);
+    assert.equal(res.score, 75);
+    assert.equal(res.level, 'critical');
+    assert.deepEqual(
+      res.reasons.map((r) => [r.code, r.points]),
+      [
+        ['COLD_START_LARGE', 30],
+        ['NEW_RECIPIENT', 25],
+        ['BALANCE_SHARE', 20],
+      ],
+    );
+  });
+
+  it('blocks 1-STRK dust-probe recipient warming via RECIPIENT_AMOUNT_JUMP', () => {
+    const warmed = input({
+      transfer: { to: THIEF, amount: 49_000n * STRK, requestedAt: istanbul('2026-12-02T14:00') },
+      vaultBalance: 100_000n * STRK,
+      history: {
+        knownRecipients: new Set([EXCHANGE, THIEF]),
+        recipientMaxAmounts: new Map([
+          [EXCHANGE, 500n * STRK],
+          [THIEF, 1n * STRK],
+        ]),
+        pastAmounts: [450n * STRK, 500n * STRK, 550n * STRK, 1n * STRK],
+        recentRequestTimes: [],
+        settingsChanges: [],
+      },
+    });
+    const res = assessTransfer(warmed);
+    assert.equal(res.score, 75);
+    assert.equal(res.level, 'critical');
+    assert.ok(res.reasons.some((r) => r.code === 'RECIPIENT_AMOUNT_JUMP' && r.points === 25));
+  });
+
+  it('catches multi-wave slow drains via rolling 24h executed outflow', () => {
+    // Vault started at 100k; 34k was executed 2h ago (balance now 66k); attacker now tries 34k more.
+    // Effective starting balance = 66k + 34k = 100k; 24h outflow = 68k = 68% -> BALANCE_SHARE (+20) window24h.
+    const secondWave = input({
+      transfer: { to: EXCHANGE, amount: 34_000n * STRK, requestedAt: istanbul('2026-12-02T15:00') },
+      vaultBalance: 66_000n * STRK,
+      history: {
+        knownRecipients: new Set([EXCHANGE]),
+        pastAmounts: [30_000n * STRK, 30_000n * STRK, 34_000n * STRK],
+        recentExecutedSameTokenAmount: 34_000n * STRK,
+        recentRequestTimes: [],
+        settingsChanges: [],
+      },
+    });
+    const share = assessTransfer(secondWave).reasons.find((r) => r.code === 'BALANCE_SHARE');
+    assert.deepEqual(share, { code: 'BALANCE_SHARE', points: 20, percent: 68, cumulative: true, window24h: true });
   });
 
   it('uses the user time zone for the unusual-hour signal', () => {

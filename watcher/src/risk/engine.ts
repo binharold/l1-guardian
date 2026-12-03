@@ -10,8 +10,10 @@ export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
 
 export type RiskReason =
   | { code: 'NEW_RECIPIENT'; points: number }
+  | { code: 'RECIPIENT_AMOUNT_JUMP'; points: number; ratio: number; previousMax: bigint }
+  | { code: 'COLD_START_LARGE'; points: number; percent: number }
   | { code: 'AMOUNT_SPIKE'; points: number; ratio: number; median: bigint }
-  | { code: 'BALANCE_SHARE'; points: number; percent: number; cumulative?: boolean }
+  | { code: 'BALANCE_SHARE'; points: number; percent: number; cumulative?: boolean; window24h?: boolean }
   | { code: 'UNUSUAL_HOUR'; points: number; hour: number; timeZone: string }
   | { code: 'VELOCITY'; points: number; count: number; windowMinutes: number }
   | { code: 'FLAGGED_RECIPIENT'; points: number; team: string; alertId: string; severity: AlertSeverity }
@@ -40,8 +42,14 @@ export interface TransferFacts {
 export interface RiskHistory {
   /** Recipients of previously *executed* transfers. */
   knownRecipients: ReadonlySet<Address>;
+  /** First execution timestamp per recipient (guards against instant trust within 24h). */
+  recipientFirstSeenAt?: ReadonlyMap<Address, number>;
+  /** Maximum previously executed amount of this token per recipient (blocks 1-STRK dust warming). */
+  recipientMaxAmounts?: ReadonlyMap<Address, bigint>;
   /** Executed amounts of the same token, oldest first. */
   pastAmounts: readonly bigint[];
+  /** Total executed outflow of the same token within the rolling 24h window. */
+  recentExecutedSameTokenAmount?: bigint;
   /** Timestamps of earlier transfer requests (not including this one). */
   recentRequestTimes: readonly number[];
   settingsChanges: readonly SettingsChangeRecord[];
@@ -76,6 +84,8 @@ export interface RiskInput {
 export interface RiskConfig {
   points: {
     newRecipient: number;
+    recipientAmountJump: number;
+    coldStartLarge: number;
     amountSpike: number;
     amountSpikeExtreme: number;
     balanceShareLarge: number;
@@ -90,9 +100,17 @@ export interface RiskConfig {
   amountSpikeMinSamples: number;
   amountSpikeRatio: number;
   amountSpikeExtremeRatio: number;
+  /** Cold-start guard: share of vault balance that triggers when history < amountSpikeMinSamples. */
+  coldStartLargePercent: number;
+  /** Dust-warming guard: ratio vs max previously executed transfer to the same recipient. */
+  recipientAmountJumpRatio: number;
+  /** Cooldown (seconds) before a newly executed recipient loses NEW_RECIPIENT scrutiny (default 24h). */
+  recipientTrustCooldownSeconds: number;
   /** Shares of the vault balance, in percent. */
   balanceShareLargePercent: number;
   balanceShareNearlyAllPercent: number;
+  /** Rolling window for cumulative executed outflow (seconds, default 24h). */
+  outflowWindowSeconds: number;
   velocityWindowSeconds: number;
   velocityCount: number;
   settingsLookbackSeconds: number;
@@ -101,9 +119,11 @@ export interface RiskConfig {
 export const DEFAULT_RISK_CONFIG: RiskConfig = {
   points: {
     newRecipient: 25,
+    recipientAmountJump: 25,
+    coldStartLarge: 30,
     amountSpike: 20,
     amountSpikeExtreme: 30,
-    balanceShareLarge: 15,
+    balanceShareLarge: 20,
     balanceShareNearlyAll: 30,
     unusualHour: 10,
     velocity: 15,
@@ -114,8 +134,12 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
   amountSpikeMinSamples: 3,
   amountSpikeRatio: 3,
   amountSpikeExtremeRatio: 10,
-  balanceShareLargePercent: 50,
-  balanceShareNearlyAllPercent: 90,
+  coldStartLargePercent: 30,
+  recipientAmountJumpRatio: 5,
+  recipientTrustCooldownSeconds: 24 * 3_600,
+  balanceShareLargePercent: 35,
+  balanceShareNearlyAllPercent: 85,
+  outflowWindowSeconds: 24 * 3_600,
   velocityWindowSeconds: 3_600,
   velocityCount: 3,
   settingsLookbackSeconds: 72 * 3_600,
@@ -123,8 +147,8 @@ export const DEFAULT_RISK_CONFIG: RiskConfig = {
 
 export function assessTransfer(input: RiskInput, config: RiskConfig = DEFAULT_RISK_CONFIG): RiskAssessment {
   const reasons = [
-    newRecipientSignal(input, config),
-    amountSpikeSignal(input, config),
+    recipientSignal(input, config),
+    amountOrColdStartSignal(input, config),
     balanceShareSignal(input, config),
     unusualHourSignal(input, config),
     velocitySignal(input, config),
@@ -149,6 +173,45 @@ export function newRecipientSignal(input: RiskInput, config: RiskConfig): RiskRe
   return { code: 'NEW_RECIPIENT', points: config.points.newRecipient };
 }
 
+/**
+ * Checks unseen recipient, dust-warming jump (>= 5x max previous executed transfer to same recipient),
+ * or brand-new recipient still inside the 24h trust cooldown window.
+ */
+export function recipientSignal(input: RiskInput, config: RiskConfig): RiskReason | null {
+  const unseen = newRecipientSignal(input, config);
+  if (unseen) return unseen;
+  const previousMax = input.history.recipientMaxAmounts?.get(input.transfer.to);
+  if (previousMax !== undefined && previousMax > 0n) {
+    const ratio = Number((input.transfer.amount * 100n) / previousMax) / 100;
+    if (ratio >= config.recipientAmountJumpRatio) {
+      return {
+        code: 'RECIPIENT_AMOUNT_JUMP',
+        points: config.points.recipientAmountJump,
+        ratio,
+        previousMax,
+      };
+    }
+  }
+  const firstSeen = input.history.recipientFirstSeenAt?.get(input.transfer.to);
+  if (
+    firstSeen !== undefined &&
+    input.transfer.requestedAt >= firstSeen &&
+    input.transfer.requestedAt - firstSeen < config.recipientTrustCooldownSeconds &&
+    input.vaultBalance !== null &&
+    input.vaultBalance > 0n
+  ) {
+    const recentExecuted = input.history.recentExecutedSameTokenAmount ?? 0n;
+    const pending = input.pendingSameTokenAmount ?? 0n;
+    const effectiveBalance = input.vaultBalance + recentExecuted;
+    const cumulativePercent =
+      Number(((input.transfer.amount + pending + recentExecuted) * 10_000n) / effectiveBalance) / 100;
+    if (cumulativePercent >= config.balanceShareLargePercent) {
+      return { code: 'NEW_RECIPIENT', points: config.points.newRecipient };
+    }
+  }
+  return null;
+}
+
 export function amountSpikeSignal(input: RiskInput, config: RiskConfig): RiskReason | null {
   const samples = input.history.pastAmounts;
   if (samples.length < config.amountSpikeMinSamples) return null;
@@ -165,6 +228,23 @@ export function amountSpikeSignal(input: RiskInput, config: RiskConfig): RiskRea
   return null;
 }
 
+/** Uses amount spike once enough history exists, or cold-start balance-share guard on brand-new vaults. */
+export function amountOrColdStartSignal(input: RiskInput, config: RiskConfig): RiskReason | null {
+  if (input.history.pastAmounts.length >= config.amountSpikeMinSamples) {
+    return amountSpikeSignal(input, config);
+  }
+  const balance = input.vaultBalance;
+  if (balance === null || balance === 0n) return null;
+  const recentExecuted = input.history.recentExecutedSameTokenAmount ?? 0n;
+  const pending = input.pendingSameTokenAmount ?? 0n;
+  const effectiveBalance = balance + recentExecuted;
+  const percent = Number(((input.transfer.amount + pending + recentExecuted) * 10_000n) / effectiveBalance) / 100;
+  if (percent >= config.coldStartLargePercent) {
+    return { code: 'COLD_START_LARGE', points: config.points.coldStartLarge, percent };
+  }
+  return null;
+}
+
 export function balanceShareSignal(input: RiskInput, config: RiskConfig): RiskReason | null {
   const balance = input.vaultBalance;
   if (balance === null || balance === 0n) return null;
@@ -172,11 +252,21 @@ export function balanceShareSignal(input: RiskInput, config: RiskConfig): RiskRe
   const singlePoints = balanceSharePoints(singlePercent, config);
 
   const pending = input.pendingSameTokenAmount ?? 0n;
-  if (pending > 0n) {
-    const cumulativePercent = Number(((input.transfer.amount + pending) * 10_000n) / balance) / 100;
+  const recentExecuted = input.history.recentExecutedSameTokenAmount ?? 0n;
+  if (pending > 0n || recentExecuted > 0n) {
+    const effectiveBalance = balance + recentExecuted;
+    const cumulativePercent =
+      Number(((input.transfer.amount + pending + recentExecuted) * 10_000n) / effectiveBalance) / 100;
     const cumulativePoints = balanceSharePoints(cumulativePercent, config);
-    if (cumulativePoints > singlePoints) {
-      return { code: 'BALANCE_SHARE', points: cumulativePoints, percent: cumulativePercent, cumulative: true };
+    const reports24h = recentExecuted > 0n && cumulativePoints > 0 && cumulativePoints >= singlePoints && cumulativePercent > singlePercent;
+    if (cumulativePoints > singlePoints || reports24h) {
+      return {
+        code: 'BALANCE_SHARE',
+        points: cumulativePoints,
+        percent: cumulativePercent,
+        cumulative: true,
+        ...(recentExecuted > 0n ? { window24h: true } : {}),
+      };
     }
   }
   if (singlePoints > 0) {

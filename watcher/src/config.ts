@@ -13,12 +13,17 @@ import type { Address, Language } from './types.js';
 
 export interface WatcherConfig {
   rpcUrl: string;
+  /** Optional backup RPC endpoints tried automatically when the primary RPC fails. */
+  rpcFallbackUrls: string[];
   vaultAddress: Address;
   network: string;
   /** For the manual-cancel instructions (`sncast --network`). */
   sncastNetwork: 'sepolia' | 'mainnet' | undefined;
   startBlock: number | undefined;
   pollIntervalMs: number;
+  /** Optional external dead-man's-switch webhook pinged after healthy poll cycles. */
+  heartbeatUrl: string | undefined;
+  heartbeatIntervalSec: number;
   /** Cancel-only guardian key. Optional: without it the cancel button shows instructions. */
   guardian: { address: Address; privateKey: string } | undefined;
   telegram: { botToken: string; chatId: string };
@@ -63,6 +68,20 @@ export function loadConfig(env: Env): WatcherConfig {
 
   const rpcUrl = required('STARKNET_RPC_URL');
   validateUrl('STARKNET_RPC_URL', rpcUrl, ['http:', 'https:']);
+
+  const rpcFallbackUrls = (get('STARKNET_RPC_FALLBACK_URLS') ?? '')
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  for (const fallbackUrl of rpcFallbackUrls) {
+    validateUrl('STARKNET_RPC_FALLBACK_URLS', fallbackUrl, ['http:', 'https:']);
+  }
+
+  const heartbeatUrl = get('HEARTBEAT_URL');
+  if (heartbeatUrl !== undefined) {
+    validateUrl('HEARTBEAT_URL', heartbeatUrl, ['http:', 'https:']);
+  }
+  const heartbeatIntervalSec = int('HEARTBEAT_INTERVAL_SEC', get('HEARTBEAT_INTERVAL_SEC'), 300, 30, 86_400);
 
   const vaultAddress = address('VAULT_ADDRESS', required('VAULT_ADDRESS'));
   if (isZeroAddress(vaultAddress)) throw new ConfigError('VAULT_ADDRESS is zero: set the address of your deployed vault');
@@ -150,11 +169,14 @@ export function loadConfig(env: Env): WatcherConfig {
   const startBlockRaw = get('START_BLOCK');
   return {
     rpcUrl,
+    rpcFallbackUrls,
     vaultAddress,
     network,
     sncastNetwork,
     startBlock: startBlockRaw === undefined ? undefined : int('START_BLOCK', startBlockRaw, 0, 0, Number.MAX_SAFE_INTEGER),
     pollIntervalMs: int('POLL_INTERVAL_MS', get('POLL_INTERVAL_MS'), 5_000, 1_000, 3_600_000),
+    heartbeatUrl,
+    heartbeatIntervalSec,
     guardian,
     telegram: { botToken, chatId },
     anthropicApiKey: get('ANTHROPIC_API_KEY'),
@@ -175,9 +197,14 @@ export function loadConfig(env: Env): WatcherConfig {
 
 /** Values that must never be printed; passed to the logger's redaction. */
 export function secretsOf(config: WatcherConfig): string[] {
-  return [config.telegram.botToken, config.guardian?.privateKey, config.anthropicApiKey, config.rpcUrl].filter(
-    (s): s is string => typeof s === 'string',
-  );
+  return [
+    config.telegram.botToken,
+    config.guardian?.privateKey,
+    config.anthropicApiKey,
+    config.rpcUrl,
+    ...config.rpcFallbackUrls,
+    config.heartbeatUrl,
+  ].filter((s): s is string => typeof s === 'string');
 }
 
 /** A printable summary with every secret left out. */
@@ -185,6 +212,8 @@ export function describeConfig(config: WatcherConfig): Record<string, unknown> {
   return {
     network: config.network,
     vault: config.vaultAddress,
+    rpcFallbacks: config.rpcFallbackUrls.length,
+    heartbeat: config.heartbeatUrl ? `every ${config.heartbeatIntervalSec}s` : 'off',
     guardian: config.guardian ? config.guardian.address : 'none (no key)',
     autoCancel: config.autoCancel.enabled ? `on (score >= ${config.autoCancel.threshold})` : 'off',
     aiExplanations: config.anthropicApiKey ? `on (${config.anthropicModel ?? 'default'})` : 'off (template)',

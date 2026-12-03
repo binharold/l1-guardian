@@ -20,6 +20,10 @@ const LAYOUTS: Record<VaultEventKind, { keys: number; data: number }> = {
   GuardianEscapeTriggered: { keys: 1, data: 2 },
   GuardianEscaped: { keys: 1, data: 2 },
   GuardianEscapeCancelled: { keys: 1, data: 1 },
+  VaultFrozen: { keys: 1, data: 1 },
+  UnfreezeProposed: { keys: 1, data: 1 },
+  VaultUnfrozen: { keys: 1, data: 1 },
+  UnfreezeCancelled: { keys: 1, data: 1 },
 };
 
 export const VAULT_EVENT_KINDS = Object.keys(LAYOUTS) as VaultEventKind[];
@@ -107,6 +111,14 @@ export function decodeVaultEvent(raw: RawEvent): VaultEvent | null {
     case 'GuardianEscaped':
       return { kind, oldGuardian: normalizeAddress(d(0)), newGuardian: normalizeAddress(d(1)), meta };
     case 'GuardianEscapeCancelled':
+      return { kind, by: normalizeAddress(d(0)), meta };
+    case 'VaultFrozen':
+      return { kind, by: normalizeAddress(d(0)), meta };
+    case 'UnfreezeProposed':
+      return { kind, readyAt: toSafeNumber(d(0)), meta };
+    case 'VaultUnfrozen':
+      return { kind, by: normalizeAddress(d(0)), meta };
+    case 'UnfreezeCancelled':
       return { kind, by: normalizeAddress(d(0)), meta };
   }
 }

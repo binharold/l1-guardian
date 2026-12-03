@@ -451,22 +451,70 @@ describe('end to end', () => {
 
   it('catches split-transfer structuring drains with cumulative balance share and auto-cancels', async () => {
     const world = await createWorld({ autoCancel: true, threshold: 75 });
-    // Vault has 118,500 STRK. Two 49% transfers (58,000 STRK each) in daytime:
-    // Transfer #1 is 48.94% (< 50% balance share): new recipient (25) + extreme spike (30) = 55 (< 75).
-    const first = stealAt(world, '2026-12-05T14:00', THIEF, 58_000n * STRK);
+    // Vault has 118,500 STRK. Two 34% transfers (40,000 STRK each) in daytime:
+    // Transfer #1 is 33.75% (< 35% balance share): new recipient (25) + extreme spike (30) = 55 (< 75).
+    const first = stealAt(world, '2026-12-05T14:00', THIEF, 40_000n * STRK);
     await tick(world);
     assert.equal(world.vault.getRequest(first).status, 'pending');
     assert.match(toPlainText(alertFor(world, first).message.html), /high risk \(55\/100\)/);
 
-    // Transfer #2 is also 48.94% alone, but combined with pending Transfer #1 it moves 97.89% of the vault:
-    // new recipient (25) + extreme spike (30) + cumulative balance share (30) = 85 -> auto-cancelled.
-    const second = stealAt(world, '2026-12-05T14:05', THIEF_2, 58_000n * STRK);
+    // Transfer #2 is also 33.75% alone, but combined with pending Transfer #1 it moves 67.51% of the vault:
+    // new recipient (25) + extreme spike (30) + cumulative balance share (20) = 75 -> auto-cancelled.
+    const second = stealAt(world, '2026-12-05T14:05', THIEF_2, 40_000n * STRK);
     await tick(world);
     assert.equal(world.vault.getRequest(second).status, 'cancelled');
     assert.match(
       toPlainText(alertFor(world, second).message.html),
-      /Combined with other pending transfers, moves 97\.89% of the vault's STRK balance/,
+      /Combined with other pending transfers, moves 67\.51% of the vault's STRK balance/,
     );
+  });
+
+  it('catches daytime 1-STRK dust-probe warming and rolling 24h multi-wave drains end-to-end', async () => {
+    const world = await createWorld({ autoCancel: true, threshold: 75 });
+    // Attacker sends a 1 STRK probe to THIEF to try to become a "known recipient".
+    const probe = stealAt(world, '2026-12-05T12:00', THIEF, 1n * STRK);
+    await tick(world);
+    world.vault.advance(DELAY);
+    world.vault.execute(OWNER, probe);
+    await tick(world);
+
+    // 1 hour later, attacker attempts a 49% daytime drain to the "warmed" THIEF address.
+    // RECIPIENT_AMOUNT_JUMP (+25) + AMOUNT_SPIKE (+30) + BALANCE_SHARE (+20) = 75 -> auto-cancelled!
+    const drain = stealAt(world, '2026-12-05T13:15', THIEF, 58_000n * STRK);
+    await tick(world);
+    assert.equal(world.vault.getRequest(drain).status, 'cancelled');
+    assert.match(toPlainText(alertFor(world, drain).message.html), /largest previous transfer to this recipient/);
+
+    // Attacker also cannot slip two 34% waves past a 24h rolling window:
+    const wave1 = stealAt(world, '2026-12-05T14:00', THIEF_2, 40_000n * STRK);
+    await tick(world);
+    world.vault.advance(DELAY);
+    world.vault.execute(OWNER, wave1);
+    await tick(world);
+
+    // Remaining balance is 78,499 STRK; wave 2 asks for 26,000 STRK (33.1% of remaining, <35% alone),
+    // but 24h rolling outflow is (40,000 + 26,000) / (78,499 + 40,000) = 55.69% -> BALANCE_SHARE (+20) -> 75!
+    const wave2 = stealAt(world, '2026-12-05T15:10', THIEF_2, 26_000n * STRK);
+    await tick(world);
+    assert.equal(world.vault.getRequest(wave2).status, 'cancelled');
+    assert.match(toPlainText(alertFor(world, wave2).message.html), /Combined with 24h outflows/);
+  });
+
+  it('freezes the vault via /freeze Telegram command and blocks further attacker spam', async () => {
+    const world = await createWorld({ autoCancel: true, threshold: 75 });
+    await world.service.handleCommand('freeze', { chatId: '1001', messageId: 10 });
+    assert.equal(world.vault.settings().frozen, true);
+    assert.match(toPlainText(world.notifier.last().message.html), /Emergency freeze submitted/);
+
+    // Once frozen, attacker cannot even queue 1-wei spam requests on-chain.
+    assert.throws(
+      () => world.vault.requestTransfer(OWNER, world.strk, THIEF, 1n),
+      /Vault: vault is frozen/,
+    );
+
+    await tick(world);
+    await world.service.handleCommand('status', { chatId: '1001', messageId: 11 });
+    assert.match(toPlainText(world.notifier.last().message.html), /VAULT FROZEN/);
   });
 
   it('retries a failed auto-cancel with backoff and reminds if retries keep failing', async () => {
