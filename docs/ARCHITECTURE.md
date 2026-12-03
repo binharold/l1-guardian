@@ -110,14 +110,30 @@ sequenceDiagram
 ### State and restarts
 
 - The state file (`DATA_DIR/state-<vault prefix>.json`) holds the event cursor, the keys of
-  processed events, every alert with its Telegram message id, the history the rules learn from,
-  and the Telegram update offset. It is written atomically (temporary file, then rename) with
-  mode 0600.
-- On restart the watcher resumes from the cursor and skips processed events, so alerts are not
-  repeated. During a catch-up, transfers that are already executed or cancelled get no alert.
-- If Telegram is down, cancels still happen; undelivered alerts are retried for 24 hours.
+  processed events, alerts with their Telegram message ids, the history the rules learn from,
+  and the Telegram update offset. It is written atomically (unique temporary file, explicit mode
+  0600, then rename) and skipped on idle polls to avoid disk churn. Terminal alerts are pruned
+  after 30 days (keeping up to 500 recent closed alerts).
+- On restart the watcher resumes from the cursor, skips processed events so alerts are not
+  repeated, and resumes receipt confirmation for any persisted `cancel-submitted` transactions.
+  During a catch-up, transfers that are already executed or cancelled get no alert.
+- Guardian transactions are serialized through a local monotonic nonce tracker with one automatic
+  resync retry on nonce drift, preventing concurrent bursts from colliding. Failed auto-cancels
+  retry with exponential backoff (up to 6 attempts) after verifying on-chain request status, and
+  still trigger pre-execution reminders if retries keep failing.
+- If Telegram is down, cancels (including Vigilance security-alert escalations) still happen
+  first; undelivered alerts are retried for 24 hours.
 - The chain loop backs off exponentially on errors, up to 5 minutes. The Telegram loop honors
-  `retry_after` and stops on an invalid token.
+  `retry_after`, stops on an invalid token, and aborts in-flight long polls immediately on
+  `SIGINT`/`SIGTERM`.
+
+### Bot commands
+
+- `/status`: live vault settings (or cached if RPC is unreachable), pending changes/escape, and
+  pending transfers (capped to fit Telegram's message limit).
+- `/history`: recent executed and cancelled transfers plus known recipient count.
+- `/alerts`: active verified security-team alerts and trusted team list.
+- `/help` / `/start`: summary of commands and anti-phishing reminder.
 
 ### Guardian status
 
@@ -128,6 +144,9 @@ the vault's guardian:
 - different (for example after `apply_guardian`): cancels are disabled, and buttons show manual
   instructions instead;
 - equal to the **owner**: the watcher refuses to start.
+
+Applying a normal guardian change (`apply_guardian`) also discards any pending `guardian_escape`,
+mirroring how `escape_guardian` discards any pending `pending_guardian`.
 
 ## Starknet L1
 
@@ -148,22 +167,22 @@ the watcher needs, not how L1 will provide it:
 
 The explainer is optional and sits off the critical path. It receives structured facts only
 (amount, a sanitized token symbol, score, the engine's reasons, time left; no addresses), its output
-is filtered and labelled, and nothing reads it except the message renderer. Details and the
-injection analysis: [THREAT_MODEL.md](THREAT_MODEL.md#6-prompt-injection).
+is NFKC-normalized, filtered and labelled, and nothing reads it except the message renderer.
+Details and the injection analysis: [THREAT_MODEL.md](THREAT_MODEL.md#6-prompt-injection).
 
-The call uses the official Anthropic SDK with `claude-opus-5-5`, low effort, a 30-second timeout
-and one retry. Without `ANTHROPIC_API_KEY`, or on any error, refusal or rejected output, the
-template summary stays.
+The call uses the official Anthropic SDK with `claude-opus-5-5` (overridable via
+`ANTHROPIC_MODEL`), low effort, a 30-second timeout and one retry. Without `ANTHROPIC_API_KEY`, or
+on any error, refusal or rejected output, the template summary stays.
 
 ## Testing
 
 | Suite | What it covers |
 |---|---|
-| `contracts/tests` (snforge) | Access control, delays, settings changes, escape hatch, event layout, fuzzing |
-| `watcher/test/risk.test.ts` | Every rule and its thresholds |
-| `watcher/test/explainer.test.ts` | Prompt shape, fallbacks, the sanitizer against injection attempts |
-| `watcher/test/telegram.test.ts` | Bot API client, callback authorization, the poller |
-| `watcher/test/starknet-adapter.test.ts` | The real starknet.js code against a local JSON-RPC server |
-| `watcher/test/e2e.test.ts` | Whole scenarios against the in-memory vault: theft, auto-cancel, restarts, Telegram outages, security alerts |
+| `contracts/tests` (snforge) | Access control, delays, settings changes, escape hatch & mutual cleanup, event layout, fuzzing |
+| `watcher/test/risk.test.ts` | Every rule, thresholds, and cumulative split-drain balance share |
+| `watcher/test/explainer.test.ts` | Prompt shape, fallbacks, NFKC/TLD/Turkish/bare-hex injection filter tests |
+| `watcher/test/telegram.test.ts` | Bot API client, callback & command authorization, abortable polling, message limits |
+| `watcher/test/starknet-adapter.test.ts` | Real starknet.js provider against a local JSON-RPC server: events, `balanceOf` fallback, safe decimals, guardian nonces & confirmations |
+| `watcher/test/e2e.test.ts` | Whole scenarios against the in-memory vault: theft, split drains, auto-cancel & retries, restarts, Telegram outages, security alerts, commands |
 
 CI runs all of them on every push.

@@ -408,13 +408,183 @@ describe('end to end', () => {
     assert.deepEqual(buttonTexts(reminders[0]!.message), ['✅ It was me', '🛑 Cancel']);
   });
 
-  it('answers /status from the registered chat', async () => {
-    const world = await createWorld();
-    stealAt(world, '2026-12-05T03:12');
+  it('answers /status, /history and /alerts from the registered chat', async () => {
+    const team = generateKeyPairSync('ed25519');
+    const world = await createWorld({ teams: new Map([['argus', team.publicKey]]) });
+    const id = stealAt(world, '2026-12-05T03:12');
     await tick(world);
     await world.service.handleCommand('status', { chatId: '1001', messageId: 1 });
     const status = toPlainText(world.notifier.last().message.html);
     assert.match(status, /Vault status/);
     assert.match(status, /#4 · 118,000 STRK/);
+
+    await world.service.handleCallback(world.notifier.press(alertFor(world, id).record.message!.messageId, '🛑 Cancel'));
+    await tick(world);
+    await world.service.handleCommand('history', { chatId: '1001', messageId: 2 });
+    const history = toPlainText(world.notifier.last().message.html);
+    assert.match(history, /Recent transfers/);
+    assert.match(history, /Known recipients: 1/);
+    assert.match(history, /#4 · 118,000 STRK.*cancelled \(guardian\)/);
+
+    world.feed.alerts.push(
+      signAlert(
+        {
+          version: 1,
+          id: 'phish-1',
+          team: 'argus',
+          severity: 'high',
+          title: 'Phishing contract',
+          addresses: [THIEF],
+          issuedAt: world.vault.now - 60,
+          expiresAt: world.vault.now + 86_400,
+        },
+        team.privateKey,
+      ),
+    );
+    await tick(world);
+    await world.service.handleCommand('alerts', { chatId: '1001', messageId: 3 });
+    const alerts = toPlainText(world.notifier.last().message.html);
+    assert.match(alerts, /Active security alerts/);
+    assert.match(alerts, /Trusted teams: argus/);
+    assert.match(alerts, /Phishing contract \(phish-1\)/);
+  });
+
+  it('catches split-transfer structuring drains with cumulative balance share and auto-cancels', async () => {
+    const world = await createWorld({ autoCancel: true, threshold: 75 });
+    // Vault has 118,500 STRK. Two 49% transfers (58,000 STRK each) in daytime:
+    // Transfer #1 is 48.94% (< 50% balance share): new recipient (25) + extreme spike (30) = 55 (< 75).
+    const first = stealAt(world, '2026-12-05T14:00', THIEF, 58_000n * STRK);
+    await tick(world);
+    assert.equal(world.vault.getRequest(first).status, 'pending');
+    assert.match(toPlainText(alertFor(world, first).message.html), /high risk \(55\/100\)/);
+
+    // Transfer #2 is also 48.94% alone, but combined with pending Transfer #1 it moves 97.89% of the vault:
+    // new recipient (25) + extreme spike (30) + cumulative balance share (30) = 85 -> auto-cancelled.
+    const second = stealAt(world, '2026-12-05T14:05', THIEF_2, 58_000n * STRK);
+    await tick(world);
+    assert.equal(world.vault.getRequest(second).status, 'cancelled');
+    assert.match(
+      toPlainText(alertFor(world, second).message.html),
+      /Combined with other pending transfers, moves 97\.89% of the vault's STRK balance/,
+    );
+  });
+
+  it('retries a failed auto-cancel with backoff and reminds if retries keep failing', async () => {
+    const world = await createWorld({ autoCancel: true, threshold: 75 });
+    world.adapter.failGuardianTx = true;
+    const id = stealAt(world, '2026-12-05T03:12');
+    await tick(world);
+    assert.equal(world.service.snapshot.alerts[`tx-${id}`]?.view.status, 'auto-cancel-failed');
+    assert.equal(world.vault.getRequest(id).status, 'pending');
+
+    // Before backoff elapses, no retry is attempted yet.
+    world.vault.advance(10);
+    await tick(world);
+    assert.equal(world.adapter.guardianCalls.length, 1);
+
+    // Once the guardian recovers and backoff elapses, the retry automatically cancels the transfer.
+    world.adapter.failGuardianTx = false;
+    world.vault.advance(30);
+    await tick(world);
+    assert.equal(world.vault.getRequest(id).status, 'cancelled');
+    assert.equal(world.adapter.guardianCalls.length, 2);
+
+    // If auto-cancel keeps failing (e.g. guardian has no gas), the owner still gets a reminder before execution.
+    world.adapter.failGuardianTx = true;
+    const id2 = stealAt(world, '2026-12-06T03:12', THIEF_2, 118_000n * STRK);
+    await tick(world);
+    world.vault.advance(DELAY - 240);
+    await tick(world);
+    assert.equal(messagesWith(world.notifier, `Transfer #${id2} becomes executable in 4 min`).length, 1);
+  });
+
+  it('auto-cancels on a Vigilance alert even when Telegram is down (protect first, talk second)', async () => {
+    class FlakyNotifier extends RecordingNotifier {
+      down = false;
+      override async send(message: OutgoingMessage, replyTo?: MessageRef): Promise<MessageRef> {
+        if (this.down) throw new Error('telegram unavailable');
+        return super.send(message, replyTo);
+      }
+    }
+    const team = generateKeyPairSync('ed25519');
+    const notifier = new FlakyNotifier();
+    const world = await createWorld({
+      notifier,
+      autoCancel: true,
+      threshold: 75,
+      teams: new Map([['argus', team.publicKey]]),
+    });
+    const id = stealAt(world, '2026-12-05T15:00', THIEF, 400n * STRK);
+    await tick(world);
+    assert.equal(world.vault.getRequest(id).status, 'pending');
+
+    notifier.down = true;
+    world.feed.alerts.push(
+      signAlert(
+        {
+          version: 1,
+          id: 'drainer-down',
+          team: 'argus',
+          severity: 'critical',
+          title: 'Active drainer',
+          addresses: [THIEF],
+          issuedAt: world.vault.now - 60,
+          expiresAt: world.vault.now + 86_400,
+        },
+        team.privateKey,
+      ),
+    );
+    await tick(world);
+    assert.equal(world.vault.getRequest(id).status, 'cancelled', 'cancelled even while Telegram is down');
+
+    // Once Telegram recovers, the security alert is delivered without re-cancelling.
+    notifier.down = false;
+    await tick(world);
+    assert.equal(messagesWith(notifier, 'Security alert · argus').length, 1);
+    assert.equal(world.adapter.guardianCalls.length, 1);
+  });
+
+  it('supersedes a pending guardian escape when a normal guardian change is applied', async () => {
+    const world = await createWorld();
+    world.vault.triggerGuardianEscape(OWNER, '0x0');
+    await tick(world);
+    const escapeAlert = world.notifier.messages.find((m) => m.message.html.includes('Guardian escape started'));
+    assert.ok(escapeAlert);
+
+    world.vault.proposeGuardian(OWNER, OTHER_GUARDIAN);
+    world.vault.advance(DELAY);
+    world.vault.applyGuardian(OWNER);
+    await tick(world);
+
+    assert.equal(world.vault.settings().guardianEscape, null);
+    assert.match(toPlainText(world.notifier.get(escapeAlert.ref.messageId).html), /Replaced by a newer proposal/);
+  });
+
+  it('drops a slow AI explanation if the transfer was already cancelled before it arrived', async () => {
+    let resolveAi!: (msg: BetaMessage) => void;
+    const explainer = new ClaudeExplainer({
+      log: silentLogger,
+      create: () =>
+        new Promise<BetaMessage>((resolve) => {
+          resolveAi = resolve;
+        }),
+    });
+    const world = await createWorld({ explainer });
+    const id = stealAt(world, '2026-12-05T03:12');
+    await world.service.tick();
+    const { record } = alertFor(world, id);
+
+    // User cancels immediately while the AI call is still in flight.
+    await world.service.handleCallback(world.notifier.press(record.message!.messageId, '🛑 Cancel'));
+    await world.service.tick();
+
+    // Now the stale AI summary ("press Cancel now!") finishes.
+    resolveAi({
+      content: [{ type: 'text', text: 'Press Cancel now before it executes!', citations: null }],
+      stop_reason: 'end_turn',
+    } as unknown as BetaMessage);
+    await world.service.settle();
+
+    assert.doesNotMatch(world.notifier.get(record.message!.messageId).html, /Press Cancel now before it executes/);
   });
 });

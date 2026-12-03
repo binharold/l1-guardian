@@ -11,7 +11,7 @@ export type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
 export type RiskReason =
   | { code: 'NEW_RECIPIENT'; points: number }
   | { code: 'AMOUNT_SPIKE'; points: number; ratio: number; median: bigint }
-  | { code: 'BALANCE_SHARE'; points: number; percent: number }
+  | { code: 'BALANCE_SHARE'; points: number; percent: number; cumulative?: boolean }
   | { code: 'UNUSUAL_HOUR'; points: number; hour: number; timeZone: string }
   | { code: 'VELOCITY'; points: number; count: number; windowMinutes: number }
   | { code: 'FLAGGED_RECIPIENT'; points: number; team: string; alertId: string; severity: AlertSeverity }
@@ -65,6 +65,8 @@ export interface RiskInput {
   transfer: TransferFacts;
   /** Vault balance of the token before this transfer; `null` when it could not be read. */
   vaultBalance: bigint | null;
+  /** Total amount of other currently pending outgoing transfers of the same token (guards against split drains). */
+  pendingSameTokenAmount?: bigint;
   history: RiskHistory;
   alertHits: readonly AlertHit[];
   timeZone: string;
@@ -166,14 +168,27 @@ export function amountSpikeSignal(input: RiskInput, config: RiskConfig): RiskRea
 export function balanceShareSignal(input: RiskInput, config: RiskConfig): RiskReason | null {
   const balance = input.vaultBalance;
   if (balance === null || balance === 0n) return null;
-  const percent = Number((input.transfer.amount * 10_000n) / balance) / 100;
-  if (percent >= config.balanceShareNearlyAllPercent) {
-    return { code: 'BALANCE_SHARE', points: config.points.balanceShareNearlyAll, percent };
+  const singlePercent = Number((input.transfer.amount * 10_000n) / balance) / 100;
+  const singlePoints = balanceSharePoints(singlePercent, config);
+
+  const pending = input.pendingSameTokenAmount ?? 0n;
+  if (pending > 0n) {
+    const cumulativePercent = Number(((input.transfer.amount + pending) * 10_000n) / balance) / 100;
+    const cumulativePoints = balanceSharePoints(cumulativePercent, config);
+    if (cumulativePoints > singlePoints) {
+      return { code: 'BALANCE_SHARE', points: cumulativePoints, percent: cumulativePercent, cumulative: true };
+    }
   }
-  if (percent >= config.balanceShareLargePercent) {
-    return { code: 'BALANCE_SHARE', points: config.points.balanceShareLarge, percent };
+  if (singlePoints > 0) {
+    return { code: 'BALANCE_SHARE', points: singlePoints, percent: singlePercent };
   }
   return null;
+}
+
+function balanceSharePoints(percent: number, config: RiskConfig): number {
+  if (percent >= config.balanceShareNearlyAllPercent) return config.points.balanceShareNearlyAll;
+  if (percent >= config.balanceShareLargePercent) return config.points.balanceShareLarge;
+  return 0;
 }
 
 export function unusualHourSignal(input: RiskInput, config: RiskConfig): RiskReason | null {

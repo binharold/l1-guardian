@@ -76,6 +76,32 @@ describe('risk engine', () => {
     assert.deepEqual(codes(input({ transfer: { amount: 950n * STRK }, vaultBalance: null })), []);
   });
 
+  it('catches split-transfer drains via cumulative pending balance share', () => {
+    // One 49% transfer alone is below the 50% threshold...
+    const single = assessTransfer(input({ transfer: { amount: 490n * STRK }, vaultBalance: 1_000n * STRK }));
+    assert.equal(single.reasons.find((r) => r.code === 'BALANCE_SHARE'), undefined);
+
+    // ...but a second 49% transfer while the first is still pending totals 98% of the vault.
+    const split = assessTransfer(
+      input({
+        transfer: { amount: 490n * STRK },
+        vaultBalance: 1_000n * STRK,
+        pendingSameTokenAmount: 490n * STRK,
+      }),
+    );
+    assert.deepEqual(split.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 98, cumulative: true }]);
+
+    // When a single transfer already hits the top tier (95%), it reports its own share directly.
+    const alreadyTop = assessTransfer(
+      input({
+        transfer: { amount: 950n * STRK },
+        vaultBalance: 1_000n * STRK,
+        pendingSameTokenAmount: 100n * STRK,
+      }),
+    );
+    assert.deepEqual(alreadyTop.reasons, [{ code: 'BALANCE_SHARE', points: 30, percent: 95 }]);
+  });
+
   it('uses the user time zone for the unusual-hour signal', () => {
     // 03:12 in Istanbul is 00:12 UTC.
     const night = istanbul('2026-12-03T03:12');

@@ -64,7 +64,14 @@ export function signAlert(payload: SecurityAlertPayload, privateKey: KeyObject):
 
 /** Raw 32-byte ed25519 public key (base64 or hex) → KeyObject. */
 export function publicKeyFromRaw(raw: string): KeyObject {
-  const bytes = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
+  let bytes: Buffer;
+  if (/^[0-9a-fA-F]{64}$/.test(raw)) {
+    bytes = Buffer.from(raw, 'hex');
+  } else if (/^[A-Za-z0-9+/=_-]{43,44}$/.test(raw)) {
+    bytes = Buffer.from(raw, 'base64');
+  } else {
+    throw new Error('an ed25519 public key must be 32 bytes in hex or base64');
+  }
   if (bytes.length !== 32) throw new Error('an ed25519 public key is 32 bytes');
   return createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: bytes.toString('base64url') }, format: 'jwk' });
 }
@@ -82,6 +89,7 @@ export function parseTrustedTeams(spec: string): Map<string, KeyObject> {
     const eq = entry.indexOf('=');
     const name = entry.slice(0, eq).trim();
     if (eq <= 0 || !NAME_RE.test(name)) throw new Error(`invalid team entry "${entry.slice(0, 20)}…"`);
+    if (teams.has(name)) throw new Error(`duplicate security team "${name}"`);
     teams.set(name, publicKeyFromRaw(entry.slice(eq + 1).trim()));
   }
   return teams;

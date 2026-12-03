@@ -4,7 +4,8 @@
  * owner-only permissions. A corrupted or foreign file stops the watcher instead of being reset,
  * because silently starting over would forget which recipients are known.
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { Cursor } from '../chain/adapter.js';
 import type { AlertView } from '../notify/messages.js';
@@ -26,6 +27,8 @@ export interface StoredHistory {
 export interface StoredRiskInput {
   requestedAt: number;
   vaultBalance: string | null;
+  /** Other pending outgoing transfers of the same token at scoring time (decimal string). */
+  pendingSameTokenAmount?: string;
   history: StoredHistory;
 }
 
@@ -36,6 +39,10 @@ export interface AlertRecord {
   createdAt: number;
   reminderSent?: boolean;
   risk?: StoredRiskInput;
+  /** Number of auto-cancel submission attempts made so far. */
+  autoCancelAttempts?: number;
+  /** Earliest unix timestamp for the next auto-cancel retry after a failure. */
+  nextAutoCancelRetryAt?: number;
 }
 
 export interface WatcherState {
@@ -107,9 +114,15 @@ export class JsonStateStore implements StateStore {
 
   private async write(snapshot: string): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    await writeFile(tmp, snapshot, { mode: 0o600 });
-    await rename(tmp, this.path);
+    const tmp = `${this.path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await writeFile(tmp, snapshot, { mode: 0o600 });
+      if (process.platform !== 'win32') await chmod(tmp, 0o600);
+      await rename(tmp, this.path);
+    } catch (error) {
+      await unlink(tmp).catch(() => {});
+      throw error;
+    }
   }
 }
 
@@ -129,27 +142,32 @@ export class MemoryStateStore implements StateStore {
   }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 function validateState(value: unknown, vault: Address, where: string): WatcherState {
-  if (typeof value !== 'object' || value === null) throw new StateError(`${where}: state is not an object`);
+  if (!isPlainObject(value)) throw new StateError(`${where}: state is not an object`);
   const state = value as Partial<WatcherState>;
   if (state.version !== STATE_VERSION) throw new StateError(`${where}: unsupported state version ${String(state.version)}`);
   if (state.vault !== vault) {
     throw new StateError(`${where}: state belongs to vault ${String(state.vault)}, not ${vault}; use another DATA_DIR`);
   }
   const ok =
-    (state.cursor === null || (typeof state.cursor === 'object' && Number.isInteger(state.cursor?.lastBlock))) &&
-    Number.isInteger(state.telegramOffset) &&
+    (state.cursor === null ||
+      (isPlainObject(state.cursor) &&
+        Number.isSafeInteger(state.cursor.lastBlock) &&
+        (state.cursor.lastBlock as number) >= 0)) &&
+    Number.isSafeInteger(state.telegramOffset) &&
+    (state.telegramOffset as number) >= 0 &&
     Array.isArray(state.processedEvents) &&
-    typeof state.history === 'object' &&
-    state.history !== null &&
+    isPlainObject(state.history) &&
     Array.isArray(state.history.knownRecipients) &&
-    typeof state.history.pastAmounts === 'object' &&
+    isPlainObject(state.history.pastAmounts) &&
     Array.isArray(state.history.recentRequestTimes) &&
     Array.isArray(state.history.settingsChanges) &&
-    typeof state.alerts === 'object' &&
-    state.alerts !== null &&
-    typeof state.forwardedSecurityAlerts === 'object' &&
-    state.forwardedSecurityAlerts !== null;
+    isPlainObject(state.alerts) &&
+    isPlainObject(state.forwardedSecurityAlerts);
   if (!ok) throw new StateError(`${where}: state file is missing fields; fix or move it away`);
   return state as WatcherState;
 }

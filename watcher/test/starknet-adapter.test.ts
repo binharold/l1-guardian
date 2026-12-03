@@ -220,4 +220,130 @@ describe('StarknetVaultAdapter', () => {
     assert.equal(adapter().txUrl('0xabc'), undefined);
     assert.equal(adapter({ txUrlTemplate: 'https://explorer.example/tx/{tx}' }).txUrl('0xabc'), 'https://explorer.example/tx/0xabc');
   });
+
+  it('falls back to legacy camelCase balanceOf when balance_of is missing', async () => {
+    const legacy = normalizeAddress('0x5709');
+    onCall(legacy, 'balanceOf', (calldata) => {
+      assert.equal(BigInt(calldata[0] as string), BigInt(VAULT_ADDRESS));
+      return ['0x2a', '0x0'];
+    });
+    assert.equal(await adapter().getTokenBalance(legacy, VAULT_ADDRESS), 42n);
+  });
+
+  it('rejects out-of-range token decimals and does not cache transient metadata failures', async () => {
+    const malicious = normalizeAddress('0x5710');
+    onCall(malicious, 'symbol', () => ['0x5354524b']);
+    onCall(malicious, 'decimals', () => [felt(100_000_000)]);
+
+    const flaky = normalizeAddress('0x5711');
+    let fail = true;
+    onCall(flaky, 'symbol', () => {
+      if (fail) throw { code: 40, message: 'Temporary RPC error' };
+      return ['0x455448'];
+    });
+    onCall(flaky, 'decimals', () => ['0x12']);
+
+    const a = adapter();
+    assert.deepEqual(await a.getTokenInfo(malicious), { address: malicious, symbol: 'UNKNOWN', decimals: 0 });
+    assert.deepEqual(await a.getTokenInfo(flaky), { address: flaky, symbol: 'UNKNOWN', decimals: 0 });
+    fail = false;
+    assert.deepEqual(await a.getTokenInfo(flaky), { address: flaky, symbol: 'ETH', decimals: 18 });
+  });
+
+  it('polls transaction receipts in waitForConfirmation and honors AbortSignal', async () => {
+    const receiptBase = {
+      type: 'INVOKE',
+      transaction_hash: '0x111',
+      actual_fee: { amount: '0x1', unit: 'FRI' },
+      finality_status: 'ACCEPTED_ON_L2',
+      messages_sent: [],
+      events: [],
+      execution_resources: { l1_gas: 0, l1_data_gas: 0, l2_gas: 0 },
+    };
+    const a = adapter({
+      guardian: { address: normalizeAddress('0x6a2d'), privateKey: '0x1234' },
+      confirmRetryIntervalMs: 5,
+      confirmMaxRetries: 3,
+    });
+    const guardian = a.guardian!;
+
+    try {
+      let polls = 0;
+      handlers.set('starknet_getTransactionReceipt', () => {
+        polls += 1;
+        if (polls === 1) throw { code: 29, message: 'Transaction hash not found' };
+        return { ...receiptBase, execution_status: 'SUCCEEDED' };
+      });
+      assert.equal(await guardian.waitForConfirmation('0x111'), 'succeeded');
+      assert.equal(polls, 2);
+
+      handlers.set('starknet_getTransactionReceipt', () => ({
+        ...receiptBase,
+        execution_status: 'REVERTED',
+        revert_reason: 'Vault: request not pending',
+      }));
+      assert.equal(await guardian.waitForConfirmation('0x111'), 'reverted');
+
+      handlers.set('starknet_getTransactionReceipt', () => {
+        throw { code: 29, message: 'Transaction hash not found' };
+      });
+      assert.equal(await guardian.waitForConfirmation('0x111'), 'unknown');
+
+      const controller = new AbortController();
+      controller.abort();
+      assert.equal(await guardian.waitForConfirmation('0x111', controller.signal), 'unknown');
+    } finally {
+      handlers.delete('starknet_getTransactionReceipt');
+    }
+  });
+
+  it('serializes guardian cancellations with monotonic nonces and resyncs on nonce error', async () => {
+    const guardianAddress = normalizeAddress('0x6a2d1a4');
+    const submittedNonces: string[] = [];
+    let rpcNonce = 5;
+    let failFirstRetryCheck = false;
+
+    const a = adapter({
+      guardian: { address: guardianAddress, privateKey: '0x123456789' },
+      confirmRetryIntervalMs: 5,
+      confirmMaxRetries: 1,
+    });
+    const guardian = a.guardian!;
+    const internalAccount = (guardian as unknown as {
+      account: {
+        execute: (call: unknown, detail?: { nonce?: string }) => Promise<{ transaction_hash: string }>;
+      };
+    }).account;
+
+    const origExecute = internalAccount.execute.bind(internalAccount);
+    internalAccount.execute = async (_call, detail) => {
+      const nonce = String(detail?.nonce ?? '');
+      submittedNonces.push(nonce);
+      if (failFirstRetryCheck) {
+        failFirstRetryCheck = false;
+        rpcNonce = 9;
+        throw new Error('Invalid transaction nonce');
+      }
+      return { transaction_hash: `0xtx${submittedNonces.length}` };
+    };
+    handlers.set('starknet_getNonce', () => felt(rpcNonce));
+
+    try {
+      // Even though the RPC still returns stale nonce 5 for both back-to-back calls,
+      // the guardian serializes them and submits nonces 0x5 and 0x6 without colliding.
+      const [tx1, tx2] = await Promise.all([guardian.cancelTransfer(1n), guardian.cancelTransfer(2n)]);
+      assert.equal(tx1, '0xtx1');
+      assert.equal(tx2, '0xtx2');
+      assert.deepEqual(submittedNonces, ['0x5', '0x6']);
+
+      // If the sequencer reports a nonce mismatch, the guardian resyncs once and succeeds.
+      failFirstRetryCheck = true;
+      const tx3 = await guardian.cancelDelayChange();
+      assert.equal(tx3, '0xtx4');
+      assert.deepEqual(submittedNonces, ['0x5', '0x6', '0x7', '0x9']);
+    } finally {
+      internalAccount.execute = origExecute;
+      handlers.delete('starknet_getNonce');
+    }
+  });
 });

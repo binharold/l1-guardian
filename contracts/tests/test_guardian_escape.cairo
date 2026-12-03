@@ -160,3 +160,23 @@ fn test_escape_discards_a_pending_guardian_change() {
     assert_reverted(env.safe_vault.apply_guardian(), errors::NO_PENDING_CHANGE);
     assert_eq!(env.vault.get_guardian(), NEW_GUARDIAN());
 }
+
+#[test]
+#[feature("safe_dispatcher")]
+fn test_apply_guardian_discards_a_pending_escape() {
+    let env = setup();
+    act_as(env, OWNER());
+    env.vault.trigger_guardian_escape(ZERO());
+
+    // A normal guardian change completes before the escape window ends...
+    env.vault.propose_guardian(NEW_GUARDIAN());
+    warp(T0 + DELAY);
+    env.vault.apply_guardian();
+    assert_eq!(env.vault.get_guardian(), NEW_GUARDIAN());
+    assert_eq!(env.vault.get_guardian_escape().ready_at, 0);
+
+    // ...so the old escape cannot resurrect later and wipe out the new guardian.
+    warp(T0 + MIN_ESCAPE_PERIOD);
+    assert_reverted(env.safe_vault.escape_guardian(), errors::NO_PENDING_ESCAPE);
+    assert_eq!(env.vault.get_guardian(), NEW_GUARDIAN());
+}

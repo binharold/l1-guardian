@@ -60,8 +60,8 @@ export interface GuardianActions {
   cancelTransfer(id: bigint): Promise<string>;
   cancelDelayChange(): Promise<string>;
   cancelGuardianChange(): Promise<string>;
-  /** Waits for the transaction; `unknown` when its outcome could not be read. */
-  waitForConfirmation(txHash: string): Promise<TxOutcome>;
+  /** Waits for the transaction; `unknown` when its outcome could not be read or wait was aborted. */
+  waitForConfirmation(txHash: string, signal?: AbortSignal): Promise<TxOutcome>;
 }
 
 export type TxOutcome = 'succeeded' | 'reverted' | 'unknown';

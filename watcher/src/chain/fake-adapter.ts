@@ -177,6 +177,7 @@ export class FakeVault {
     const oldGuardian = this.guardian;
     this.guardian = this.pendingGuardian.value;
     this.pendingGuardian = null;
+    this.escape = null;
     this.mine({ kind: 'GuardianChanged', oldGuardian, newGuardian: this.guardian });
   }
 

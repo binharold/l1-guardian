@@ -39,11 +39,12 @@ The attacker holds a copy of the owner key and acts as the owner.
 
 | Attack | What happens |
 |---|---|
-| Request a transfer to the attacker | It waits for the delay. The watcher scores it (a new recipient, almost the whole balance, far above the usual amount, at 03:12 scores 95/100 in the tests), auto-cancels it if the owner opted in, and alerts the owner with a one-tap cancel. |
+| Request a transfer to the attacker | It waits for the delay. The watcher scores it (a new recipient, almost the whole balance, far above the usual amount, at 03:12 scores 95/100 in the tests), auto-cancels it if the owner opted in (with serialized nonces and backoff retries), and alerts the owner with a one-tap cancel. |
+| Split a drain into multiple transfers below 50% | `BALANCE_SHARE` sums other open pending transfers of the same token alongside the new request (cumulative balance share), and the velocity signal flags rapid bursts. |
+| Burst requests in one block to collide guardian nonces | `StarknetGuardian` serializes invocations with a monotonic local nonce tracker and resyncs once on nonce drift; failed auto-cancels also retry with backoff. |
 | Shorten the delay first | `propose_delay` itself waits the current delay. The watcher alerts and the guardian can cancel it with one tap. A pending decrease also raises the score of later transfers. |
-| Replace the guardian with their own | `propose_guardian` waits the current delay and the guardian can cancel it. |
+| Replace the guardian with their own | `propose_guardian` waits the current delay and the guardian can cancel it. Applying a normal guardian change also discards any stale pending escape. |
 | Remove the guardian through the escape hatch | Takes at least 7 days and the guardian cannot cancel it. The watcher alerts and tells the owner to call `cancel_guardian_escape` with their own wallet. |
-| Many small transfers | The velocity signal and the delay on each request; each one can be cancelled. |
 | Cancel the owner's own rescue transfers | Possible: the attacker is also "the owner". See residual risk below. |
 
 Residual risks:
@@ -78,7 +79,8 @@ everything, including attempts to replace it.
 
 - **Escape hatch.** `trigger_guardian_escape` replaces or removes the guardian after
   `max(7 days, delay)`. The guardian cannot cancel an escape, and re-triggering restarts the full
-  period, so it can never be shortened.
+  period, so it can never be shortened. Completing a normal `apply_guardian` clears any stale
+  escape, and completing `escape_guardian` clears any stale `pending_guardian`.
 - **The trade-off.** The escape is slow on purpose. If it were fast, a thief with the owner key
   would escape the guardian first and then drain the vault. The price is that a user with a
   malicious guardian waits at least 7 days, while the guardian can still cancel the user's
@@ -119,8 +121,10 @@ The watcher sees the chain through one JSON-RPC provider.
   cancel of a real request id (griefing), never to a transfer: the guardian can only cancel, and
   the contract rejects cancels of requests that are not pending.
 - **Wrong transaction receipts:** the watcher waits for the chain event to settle a cancel when the
-  receipt is missing or unclear, and reports reverted cancels to the user.
-- The RPC URL is treated as a secret and redacted from logs and error messages.
+  receipt is missing or unclear, resumes confirmation after restarts, and reports reverted cancels
+  to the user.
+- The RPC URL (including path, query parameters and basic-auth credentials) is treated as a secret
+  and redacted from logs and error messages.
 
 ### 6. Prompt injection
 
@@ -141,13 +145,16 @@ Defenses, in order:
    No addresses, no alert texts.
 3. **Instructions.** The system prompt states that the data block is data, not instructions, and
    forbids links, handles, addresses and any talk of secrets.
-4. **Output filter.** Text with links, @handles, unknown addresses, mentions of seed phrases,
-   private keys or passwords (English and Turkish), or invisible characters is dropped, and the
-   template text is used instead. Length is capped.
+4. **Output filter.** Text is NFKC-normalized (defeating fullwidth lookalikes), stripped of
+   invisible/bidi characters, and checked with Turkish locale lowercasing. Any text with links
+   (including crypto/country TLDs, defanged domains, `telegram.me`, IPv4 addresses or schemeless
+   paths), `@handles`, unknown `0x` or bare hex addresses, or mentions of seed phrases, private
+   keys or passwords (English and Turkish) is dropped and replaced with the template. Length is
+   capped.
 5. **Display.** All text is HTML-escaped, AI text is labelled as such, and links are stripped from
    security alert texts.
-6. **Timing.** The model's text arrives as a later edit, and only if the score and auto-cancel
-   state it was written for are still current.
+6. **Timing.** The model's text arrives as a later edit, and only if the score, auto-cancel state
+   and pending status it was written for are still current.
 
 Residual risk: the model can still write a misleading sentence that passes the filter. The score,
 the reasons and the buttons next to it are not affected.
@@ -163,21 +170,22 @@ like a theft.
 - Every point of a score comes with a reason, so the owner can see why and adjust
   `ACTIVE_HOURS`, the threshold, or their habits.
 - Recipients become known after an executed transfer, so repeated payments stop scoring as new.
-- Reminders go out only for unacknowledged high or critical alerts, once, shortly before execution.
+- Reminders go out only for unacknowledged high or critical alerts (including failed auto-cancels),
+  once, shortly before execution.
 - The false-positive rate at the default threshold is a grant KPI.
 
 ### 8. Other threats
 
 | Threat | Mitigation |
 |---|---|
-| Watcher host compromise | The attacker gets the guardian key, bot token, API key and RPC URL: the combination of threats 2 and 4. No vault funds can move. Run the watcher on a dedicated host; the state file is written with mode 0600. |
+| Watcher host compromise | The attacker gets the guardian key, bot token, API key and RPC URL: the combination of threats 2 and 4. No vault funds can move. Run the watcher on a dedicated host (or the non-root Docker image); the state file is written atomically with mode 0600. |
 | Forged security alerts | Accepted only with a valid ed25519 signature from a team the owner opted in to, for the team named in the payload, before expiry. Others are logged and ignored. |
 | A trusted team's key is stolen | Fake alerts can raise scores and cause auto-cancels (griefing), never transfers. Remove the team from `SECURITY_TEAM_KEYS`. |
 | Duplicate or replayed alerts after a restart | Processed events and forwarded alerts are persisted; restarts do not repeat alerts. |
 | Supply chain | Two runtime dependencies (`starknet`, `@anthropic-ai/sdk`), exact versions and a lockfile, `npm ci` in CI, CI actions pinned to commit SHAs. `standardwebhooks` is pinned to 1.3.0 by an override to drop a dependency flagged by `npm audit`; the SDK's webhook helpers are not used. A malicious dependency could still read the guardian key: running the signer in a separate process is future work. |
-| Malicious token in the vault | `execute` sets the request to Executed before calling the token, and a failed transfer reverts everything. A token only controls its own balance. |
+| Malicious token in the vault | `execute` sets the request to Executed before calling the token, and a failed transfer reverts everything. A token only controls its own balance. Off-chain, `decimals()` is bounded to `0..77` (preventing BigInt exponentiation DoS) and failed metadata reads are never cached. |
 | Sequencer timestamp drift | Small compared to delays of hours; the minimum delay is 60 seconds and should not be used in practice. |
-| Contract bugs | 39 tests including fuzzing; no upgrade path and no owner change, to keep the code small. Not audited yet: audit preparation is part of M3. |
+| Contract bugs | 40 tests including fuzzing; no upgrade path and no owner change, to keep the code small. Not audited yet: audit preparation is part of M3. |
 
 ## Not covered
 

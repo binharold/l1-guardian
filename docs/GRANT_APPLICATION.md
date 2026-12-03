@@ -87,11 +87,11 @@ user relationship and their keys; L1 Guardian supplies the watching, the scoring
 
 What exists in the repository today:
 
-- DelayedVault contract with 39 snforge tests (access control, delays, settings changes, escape
+- DelayedVault contract with 40 snforge tests (access control, delays, settings changes, escape
   hatch, event layout, fuzzing).
-- Watcher with 97 tests: risk engine, Telegram bot (authorization, one-tap cancel), cancel-only
-  guardian, signed security alerts, AI explainer with a prompt-injection sanitizer, state
-  persistence, end-to-end theft scenarios.
+- Watcher with 123 tests: risk engine, split-drain detection, Telegram bot (authorization, one-tap
+  cancel), cancel-only guardian with nonce serialization, signed security alerts, AI explainer with
+  a hardened prompt-injection sanitizer, state persistence, end-to-end theft scenarios.
 - CI on every push (Cairo format, build and tests; watcher on Node 22 and 24).
 - `npm run demo`: a simulated theft, from request to cancel, for review without any setup.
 - Architecture and threat model documents.

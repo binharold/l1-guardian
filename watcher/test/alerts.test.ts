@@ -103,6 +103,8 @@ describe('security alerts (Vigilance)', () => {
     assert.equal(parseTrustedTeams('').size, 0);
     assert.throws(() => parseTrustedTeams('Bad Team=abc'));
     assert.throws(() => parseTrustedTeams('argus=c2hvcnQ='));
+    assert.throws(() => parseTrustedTeams(`argus=${base64},argus=${hex}`), /duplicate/);
+    assert.throws(() => parseTrustedTeams(`argus=${base64.slice(0, 10)}!@#${base64.slice(13)}`));
   });
 
   it('reads a feed file and treats a missing file as empty', async () => {

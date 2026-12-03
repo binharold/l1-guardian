@@ -114,6 +114,7 @@ pub mod DelayedVault {
         pub ready_at: u64,
     }
 
+    /// Also implies that any pending guardian escape was discarded.
     #[derive(Drop, starknet::Event)]
     pub struct GuardianChanged {
         pub old_guardian: ContractAddress,
@@ -261,6 +262,8 @@ pub mod DelayedVault {
             let old_guardian = self.guardian.read();
             self.guardian.write(pending.new_guardian);
             self.clear_pending_guardian();
+            // A stale escape must not resurrect after a normal guardian change.
+            self.clear_guardian_escape();
             self.emit(GuardianChanged { old_guardian, new_guardian: pending.new_guardian });
         }
 

@@ -71,6 +71,11 @@ export function reasonText(reason: RiskReason, ctx: ReasonContext, lang: Languag
         : `Amount is ${reason.ratio}× the usual (median ${median}).`;
     }
     case 'BALANCE_SHARE':
+      if (reason.cumulative) {
+        return tr
+          ? `Bekleyen diğer transferlerle birlikte kasadaki ${ctx.symbol} bakiyesinin %${reason.percent} kadarını taşıyor.`
+          : `Combined with other pending transfers, moves ${reason.percent}% of the vault's ${ctx.symbol} balance.`;
+      }
       return tr
         ? `Kasadaki ${ctx.symbol} bakiyesinin %${reason.percent} kadarını taşıyor.`
         : `Moves ${reason.percent}% of the vault's ${ctx.symbol} balance.`;

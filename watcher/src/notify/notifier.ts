@@ -30,7 +30,7 @@ export interface CallbackPress {
   message: MessageRef;
 }
 
-export type BotCommand = 'status' | 'help';
+export type BotCommand = 'status' | 'history' | 'alerts' | 'help';
 
 export interface Notifier {
   send(message: OutgoingMessage, replyTo?: MessageRef): Promise<MessageRef>;

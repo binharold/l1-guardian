@@ -12,7 +12,7 @@ import type { Logger } from '../log.js';
 import { formatDuration, templateSummary } from '../notify/i18n.js';
 import type { RiskLevel } from '../risk/engine.js';
 import type { Address, Language } from '../types.js';
-import { sanitizeExplanation } from './sanitize.js';
+import { sanitizeExplanation, sanitizeSymbol } from './sanitize.js';
 
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 
@@ -161,7 +161,7 @@ function userPrompt(input: ExplainInput): string {
   const data = {
     transfer_id: input.requestId,
     amount: input.amount,
-    token_symbol: input.symbol,
+    token_symbol: sanitizeSymbol(input.symbol),
     executable_in: formatDuration(input.secondsLeft, 'en'),
     risk_score: input.score,
     risk_level: input.level,
