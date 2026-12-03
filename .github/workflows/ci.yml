@@ -74,3 +74,6 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Demo (smoke test)
+        run: npm run demo -- --pace 0

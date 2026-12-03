@@ -101,6 +101,20 @@ These rules are not configurable:
 
 Attacks, mitigations and residual risks: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
+## Demo
+
+A simulated theft, end to end, in your terminal. No keys, no network, no configuration: the real
+watcher code runs against an in-memory vault with the contract's rules.
+
+```bash
+cd watcher && npm ci && npm run demo
+```
+
+It shows a normal payment, a 118,000 STRK theft at 03:12 cancelled with one tap, a second attempt
+auto-cancelled after a signed security-team alert (a forged one is ignored), and a blocked attempt
+to shorten the delay. Add `-- --lang tr` for Turkish alerts, or `-- --ai` with
+`ANTHROPIC_API_KEY` set for Claude-written summaries.
+
 ## Quick start
 
 Requirements: Scarb 2.22.0 and Starknet Foundry 0.65.0 (see `contracts/.tool-versions`),
