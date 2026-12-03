@@ -24,6 +24,7 @@ import {
   renderActiveAlerts,
   renderAlert,
   renderEscalation,
+  renderFreezeNotice,
   renderGuardianInactive,
   renderHelp,
   renderHistory,
@@ -299,6 +300,38 @@ export class GuardianService {
         this.settings.guardianEscape = null;
         await this.closeSettingsAlert('escape', 'cancelled', event.by);
         break;
+      case 'VaultFrozen':
+        this.settings.frozen = true;
+        this.settings.pendingUnfreeze = null;
+        await this.safeSend(
+          renderFreezeNotice({ kind: 'frozen-event', vault: this.deps.adapter.vaultAddress, by: this.who(event.by) }, this.ctx()),
+        );
+        break;
+      case 'UnfreezeProposed':
+        this.settings.pendingUnfreeze = event.readyAt;
+        await this.safeSend(
+          renderFreezeNotice(
+            { kind: 'unfreeze-proposed', vault: this.deps.adapter.vaultAddress, readyAt: event.readyAt },
+            this.ctx(),
+          ),
+        );
+        break;
+      case 'VaultUnfrozen':
+        this.settings.frozen = false;
+        this.settings.pendingUnfreeze = null;
+        await this.safeSend(
+          renderFreezeNotice({ kind: 'unfrozen-event', vault: this.deps.adapter.vaultAddress, by: this.who(event.by) }, this.ctx()),
+        );
+        break;
+      case 'UnfreezeCancelled':
+        this.settings.pendingUnfreeze = null;
+        await this.safeSend(
+          renderFreezeNotice(
+            { kind: 'unfreeze-cancelled', vault: this.deps.adapter.vaultAddress, by: this.who(event.by) },
+            this.ctx(),
+          ),
+        );
+        break;
     }
     this.processed.add(event.meta.key);
     markProcessed(this.state.processedEvents, event.meta.key);
@@ -333,7 +366,7 @@ export class GuardianService {
         transfer: { id: event.id, token: event.token, to: event.to, amount: event.amount, requestedAt },
         vaultBalance: balance,
         pendingSameTokenAmount,
-        history: toRiskHistory(this.state.history, event.token),
+        history: toRiskHistory(this.state.history, event.token, requestedAt, this.riskConfig.outflowWindowSeconds),
         alertHits: matchAlerts(this.activeSecurityAlerts, { token: event.token, to: event.to }, now),
         timeZone: this.options.timeZone,
         activeHours: this.options.activeHours,
@@ -369,7 +402,10 @@ export class GuardianService {
       record = { id: alertId, view, createdAt: now, risk: storedRisk };
       this.state.alerts[alertId] = record;
 
-      const decision = decideAutoCancel(assessment, this.options.autoCancel, this.guardianStatus === 'active');
+      const decision = decideAutoCancel(assessment, this.options.autoCancel, this.guardianStatus === 'active', {
+        amount: event.amount,
+        vaultBalance: balance,
+      });
       this.log.info('transfer requested', {
         id: event.id,
         score: assessment.score,
@@ -386,7 +422,8 @@ export class GuardianService {
   }
 
   private async onTransferExecuted(event: Ev<'TransferExecuted'>): Promise<void> {
-    recordExecution(this.state.history, event.token, event.to, event.amount);
+    const executedAt = await this.blockTime(event.meta.blockNumber);
+    recordExecution(this.state.history, event.token, event.to, event.amount, executedAt);
     const record = this.state.alerts[`tx-${event.id}`];
     if (record?.view.kind !== 'transfer') return;
     record.view.status = 'executed';
@@ -715,6 +752,60 @@ export class GuardianService {
       );
       return;
     }
+    if (command === 'freeze') {
+      await this.lock.run(async () => {
+        const guardian = this.activeGuardian();
+        if (!guardian || !guardian.freezeVault) {
+          await this.safeSend(
+            renderManualCancel(
+              {
+                vault: this.deps.adapter.vaultAddress,
+                call: 'freeze',
+                sncastNetwork: this.options.sncastNetwork,
+                cancelUrlTemplate: this.options.cancelUrlTemplate,
+                why: this.guardianStatus === 'mismatch' ? 'guardian-inactive' : 'no-guardian-key',
+              },
+              this.options.language,
+            ),
+            ref,
+          );
+          return;
+        }
+        try {
+          const settings = await this.deps.adapter.getSettings();
+          this.settings = settings;
+          if (settings.frozen) {
+            await this.safeSend(
+              renderFreezeNotice({ kind: 'already-frozen', vault: this.deps.adapter.vaultAddress }, this.ctx()),
+              ref,
+            );
+            return;
+          }
+        } catch {
+          // Proceed to attempt on-chain freeze even if pre-check RPC call failed.
+        }
+        try {
+          const txHash = await guardian.freezeVault();
+          const txUrl = this.deps.adapter.txUrl(txHash);
+          this.log.warn('emergency vault freeze submitted via command', { txHash });
+          await this.safeSend(
+            renderFreezeNotice(
+              { kind: 'submitted', vault: this.deps.adapter.vaultAddress, txHash, ...(txUrl ? { txUrl } : {}) },
+              this.ctx(),
+            ),
+            ref,
+          );
+        } catch (error) {
+          const msg = userSafeError(this.safeError(error));
+          this.log.error('emergency vault freeze failed', { error: this.safeError(error) });
+          await this.safeSend(
+            renderFreezeNotice({ kind: 'failed', vault: this.deps.adapter.vaultAddress, error: msg }, this.ctx()),
+            ref,
+          );
+        }
+      });
+      return;
+    }
     await this.lock.run(async () => {
       let stale = false;
       try {
@@ -735,6 +826,8 @@ export class GuardianService {
             delay: this.settings.delay,
             guardian: this.settings.guardian,
             guardianActive: this.guardianStatus === 'active',
+            ...(this.settings.frozen !== undefined ? { frozen: this.settings.frozen } : {}),
+            ...(this.settings.pendingUnfreeze !== undefined ? { pendingUnfreeze: this.settings.pendingUnfreeze } : {}),
             pendingDelay: this.settings.pendingDelay,
             pendingGuardian: this.settings.pendingGuardian,
             guardianEscape: this.settings.guardianEscape,
@@ -838,18 +931,25 @@ export class GuardianService {
     const view = record.view;
     if (!record.risk || (view.status !== 'pending' && view.status !== 'auto-cancel-failed')) return null;
     const now = this.clock();
+    const vaultBalance = record.risk.vaultBalance === null ? null : BigInt(record.risk.vaultBalance);
+    const amount = BigInt(view.amount);
     const assessment = assessTransfer(
       {
         transfer: {
           id: BigInt(view.requestId),
           token: view.token,
           to: view.to,
-          amount: BigInt(view.amount),
+          amount,
           requestedAt: record.risk.requestedAt,
         },
-        vaultBalance: record.risk.vaultBalance === null ? null : BigInt(record.risk.vaultBalance),
+        vaultBalance,
         pendingSameTokenAmount: record.risk.pendingSameTokenAmount ? BigInt(record.risk.pendingSameTokenAmount) : 0n,
-        history: toRiskHistory(record.risk.history, view.token),
+        history: toRiskHistory(
+          record.risk.history,
+          view.token,
+          record.risk.requestedAt,
+          this.riskConfig.outflowWindowSeconds,
+        ),
         alertHits: matchAlerts(this.activeSecurityAlerts, { token: view.token, to: view.to }, now),
         timeZone: this.options.timeZone,
         activeHours: this.options.activeHours,
@@ -864,7 +964,10 @@ export class GuardianService {
     view.score = assessment.score;
     view.level = assessment.level;
     view.reasons = reasons;
-    const decision = decideAutoCancel(assessment, this.options.autoCancel, this.guardianStatus === 'active');
+    const decision = decideAutoCancel(assessment, this.options.autoCancel, this.guardianStatus === 'active', {
+      amount,
+      vaultBalance,
+    });
     this.log.warn('transfer re-scored', { id: view.requestId, score: view.score, autoCancel: decision.why });
     if (decision.cancel) await this.autoCancel(record, assessment);
     view.summary = templateExplanation(this.explainInput(view));

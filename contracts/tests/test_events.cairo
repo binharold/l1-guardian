@@ -149,6 +149,40 @@ fn test_raw_layout_of_settings_events() {
     assert(data == expected.span(), 'escape data');
 }
 
+#[test]
+fn test_raw_layout_of_freeze_events() {
+    let env = setup();
+    let vault = env.vault.contract_address;
+    let mut spy = spy_events();
+
+    act_as(env, GUARDIAN());
+    env.vault.freeze();
+    act_as(env, OWNER());
+    env.vault.propose_unfreeze();
+    act_as(env, GUARDIAN());
+    env.vault.cancel_unfreeze();
+    act_as(env, OWNER());
+    env.vault.propose_unfreeze();
+    warp(T0 + DELAY);
+    env.vault.apply_unfreeze();
+
+    let (keys, data) = raw_event(ref spy, vault, 0);
+    assert(keys == array![selector!("VaultFrozen")].span(), 'frozen keys');
+    assert(data == array![GUARDIAN().into()].span(), 'frozen data');
+
+    let (keys, data) = raw_event(ref spy, vault, 1);
+    assert(keys == array![selector!("UnfreezeProposed")].span(), 'unfreeze prop keys');
+    assert(data == array![(T0 + DELAY).into()].span(), 'unfreeze prop data');
+
+    let (keys, data) = raw_event(ref spy, vault, 2);
+    assert(keys == array![selector!("UnfreezeCancelled")].span(), 'unfreeze cancel keys');
+    assert(data == array![GUARDIAN().into()].span(), 'unfreeze cancel data');
+
+    let (keys, data) = raw_event(ref spy, vault, 4);
+    assert(keys == array![selector!("VaultUnfrozen")].span(), 'unfrozen keys');
+    assert(data == array![OWNER().into()].span(), 'unfrozen data');
+}
+
 fn raw_event(
     ref spy: EventSpy, from: ContractAddress, index: u32,
 ) -> (Span<felt252>, Span<felt252>) {

@@ -35,6 +35,10 @@ export interface VaultSettings {
   pendingDelay: PendingChange<number> | null;
   pendingGuardian: PendingChange<Address> | null;
   guardianEscape: PendingChange<Address> | null;
+  /** True while the vault is emergency-frozen (new requests and executions paused). */
+  frozen?: boolean;
+  /** Ready timestamp of a pending unfreeze proposal, or null. */
+  pendingUnfreeze?: number | null;
 }
 
 export interface TokenInfo {
@@ -71,7 +75,11 @@ export type VaultEvent =
   | { kind: 'GuardianChangeCancelled'; by: Address; meta: EventMeta }
   | { kind: 'GuardianEscapeTriggered'; newGuardian: Address; readyAt: number; meta: EventMeta }
   | { kind: 'GuardianEscaped'; oldGuardian: Address; newGuardian: Address; meta: EventMeta }
-  | { kind: 'GuardianEscapeCancelled'; by: Address; meta: EventMeta };
+  | { kind: 'GuardianEscapeCancelled'; by: Address; meta: EventMeta }
+  | { kind: 'VaultFrozen'; by: Address; meta: EventMeta }
+  | { kind: 'UnfreezeProposed'; readyAt: number; meta: EventMeta }
+  | { kind: 'VaultUnfrozen'; by: Address; meta: EventMeta }
+  | { kind: 'UnfreezeCancelled'; by: Address; meta: EventMeta };
 
 export type VaultEventKind = VaultEvent['kind'];
 

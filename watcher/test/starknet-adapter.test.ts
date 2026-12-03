@@ -190,6 +190,8 @@ describe('StarknetVaultAdapter', () => {
       pendingDelay: { value: 60, readyAt: 1_765_003_600 },
       pendingGuardian: null,
       guardianEscape: null,
+      frozen: false,
+      pendingUnfreeze: null,
     });
     const request = await a.getRequest(7n);
     assert.equal(request.status, 'pending');
@@ -345,5 +347,19 @@ describe('StarknetVaultAdapter', () => {
       internalAccount.execute = origExecute;
       handlers.delete('starknet_getNonce');
     }
+  });
+
+  it('automatically fails over to a backup RPC when the primary endpoint is unreachable', async () => {
+    const failovers: Array<[number, number]> = [];
+    const a = new StarknetVaultAdapter({
+      rpcUrl: 'http://127.0.0.1:1/dead-primary',
+      rpcFallbackUrls: [url],
+      vaultAddress: VAULT_ADDRESS,
+      network: 'test',
+      onRpcFailover: (fromIdx, toIdx) => failovers.push([fromIdx, toIdx]),
+    });
+    const batch = await a.fetchEvents(null);
+    assert.equal(batch.cursor.lastBlock, 120);
+    assert.deepEqual(failovers, [[0, 1]]);
   });
 });

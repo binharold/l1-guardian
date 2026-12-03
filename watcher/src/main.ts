@@ -50,12 +50,15 @@ async function main(): Promise<number> {
 
   const adapter = new StarknetVaultAdapter({
     rpcUrl: config.rpcUrl,
+    ...(config.rpcFallbackUrls.length > 0 ? { rpcFallbackUrls: config.rpcFallbackUrls } : {}),
     vaultAddress: config.vaultAddress,
     network: config.network,
     ...(config.startBlock !== undefined ? { startBlock: config.startBlock } : {}),
     ...(config.guardian ? { guardian: config.guardian } : {}),
     ...(config.explorerTxUrlTemplate ? { txUrlTemplate: config.explorerTxUrlTemplate } : {}),
     onDecodeError: (error) => log.warn('undecodable vault event', { error: error.message }),
+    onRpcFailover: (fromIndex, toIndex, error) =>
+      log.warn('RPC failover triggered', { fromIndex, toIndex, error: errorMessage(error, secrets) }),
   });
   const service = new GuardianService(
     {
@@ -122,12 +125,33 @@ async function main(): Promise<number> {
     },
   );
 
+  let lastHeartbeatMs = 0;
+  const pingHeartbeat = async () => {
+    if (!config.heartbeatUrl) return;
+    const nowMs = Date.now();
+    if (nowMs - lastHeartbeatMs < config.heartbeatIntervalSec * 1_000) return;
+    try {
+      const response = await fetch(config.heartbeatUrl, {
+        method: 'GET',
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (response.ok) {
+        lastHeartbeatMs = nowMs;
+      } else {
+        log.warn('heartbeat webhook returned non-2xx', { status: response.status });
+      }
+    } catch (error) {
+      log.warn('heartbeat ping failed', { error: errorMessage(error, secrets) });
+    }
+  };
+
   const chainLoop = async () => {
     let failures = 0;
     while (!controller.signal.aborted) {
       try {
         await service.tick();
         failures = 0;
+        await pingHeartbeat();
       } catch (error) {
         failures += 1;
         log.error('poll failed', { error: errorMessage(error, secrets), failures });

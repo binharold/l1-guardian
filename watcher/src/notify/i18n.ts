@@ -64,6 +64,16 @@ export function reasonText(reason: RiskReason, ctx: ReasonContext, lang: Languag
       return tr
         ? 'Bu alıcıya daha önce hiç transfer yapılmamış.'
         : 'No transfer has ever been made to this recipient.';
+    case 'RECIPIENT_AMOUNT_JUMP': {
+      const prev = `${ctx.formatAmount(reason.previousMax)} ${ctx.symbol}`;
+      return tr
+        ? `Bu alıcıya daha önce gönderilen en yüksek tutarın ${reason.ratio} katı (önceki en yüksek ${prev}).`
+        : `Amount is ${reason.ratio}× the largest previous transfer to this recipient (prior max ${prev}).`;
+    }
+    case 'COLD_START_LARGE':
+      return tr
+        ? `Yeni kasa koruması: yeterli geçmiş yokken kasadaki ${ctx.symbol} bakiyesinin %${reason.percent} kadarını taşıyor.`
+        : `New-vault guard: moves ${reason.percent}% of the vault's ${ctx.symbol} balance before baseline history exists.`;
     case 'AMOUNT_SPIKE': {
       const median = `${ctx.formatAmount(reason.median)} ${ctx.symbol}`;
       return tr
@@ -71,6 +81,11 @@ export function reasonText(reason: RiskReason, ctx: ReasonContext, lang: Languag
         : `Amount is ${reason.ratio}× the usual (median ${median}).`;
     }
     case 'BALANCE_SHARE':
+      if (reason.window24h) {
+        return tr
+          ? `Son 24 saatteki çıkışlarla birlikte kasadaki ${ctx.symbol} bakiyesinin %${reason.percent} kadarını taşıyor.`
+          : `Combined with 24h outflows, moves ${reason.percent}% of the vault's ${ctx.symbol} balance.`;
+      }
       if (reason.cumulative) {
         return tr
           ? `Bekleyen diğer transferlerle birlikte kasadaki ${ctx.symbol} bakiyesinin %${reason.percent} kadarını taşıyor.`

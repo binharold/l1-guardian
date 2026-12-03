@@ -8,9 +8,11 @@ export const MEDIAN_STRK = 500;
 
 export const DEFAULT_POINTS = {
   newRecipient: 25,
+  recipientAmountJump: 25,
+  coldStartLarge: 30,
   amountSpike: 20,
   amountSpikeExtreme: 30,
-  balanceShareLarge: 15,
+  balanceShareLarge: 20,
   balanceShareNearlyAll: 30,
   unusualHour: 10,
   velocity: 15,
@@ -29,6 +31,8 @@ export const SELECTORS = {
   get_pending_guardian: '0x2f0536015f0e4edd020f9227598bf74c9946892dd87e796cc276e9c837fd1cb',
   get_guardian_escape: '0x192801975a3b46fef9b25d663720a91da54f750950f2842257cb3b925b76d2a',
   get_request: '0x34b4949007e6c24b619b2ed03669719cf906f9baea19d758b0b9932b0244304',
+  is_frozen: '0xab2d655d13858cd8534256cbba15d06c93fafcc4cf4f17c7b18fc83dc94228',
+  get_pending_unfreeze: '0x8fce39f1148dd94e20155810935497a903b4e33751c99f603b8e3a42126ba9',
 };
 
 export function levelForScore(score) {
@@ -43,8 +47,8 @@ export function isActiveHour(hour, start = 7, end = 23) {
 }
 
 function balanceSharePoints(percent) {
-  if (percent >= 90) return DEFAULT_POINTS.balanceShareNearlyAll;
-  if (percent >= 50) return DEFAULT_POINTS.balanceShareLarge;
+  if (percent >= 85) return DEFAULT_POINTS.balanceShareNearlyAll;
+  if (percent >= 35) return DEFAULT_POINTS.balanceShareLarge;
   return 0;
 }
 
@@ -181,6 +185,10 @@ export async function inspectVaultOnChain(rpcUrl, vaultAddressInput) {
     starknetCall(rpcUrl, vault, SELECTORS.get_pending_guardian),
     starknetCall(rpcUrl, vault, SELECTORS.get_guardian_escape),
   ]);
+  const [frozenRaw, unfreezeRaw] = await Promise.all([
+    starknetCall(rpcUrl, vault, SELECTORS.is_frozen).catch(() => null),
+    starknetCall(rpcUrl, vault, SELECTORS.get_pending_unfreeze).catch(() => null),
+  ]);
 
   const totalRequests = Number(BigInt(count[0]));
   const startId = Math.max(1, totalRequests - 4);
@@ -209,6 +217,8 @@ export async function inspectVaultOnChain(rpcUrl, vaultAddressInput) {
     owner: normalizeHexAddress(owner[0]),
     guardian: normalizeHexAddress(guardian[0]),
     delay: Number(BigInt(delay[0])),
+    frozen: frozenRaw !== null && frozenRaw.length >= 1 ? BigInt(frozenRaw[0]) !== 0n : false,
+    pendingUnfreeze: unfreezeRaw !== null && unfreezeRaw.length >= 1 && BigInt(unfreezeRaw[0]) !== 0n ? Number(BigInt(unfreezeRaw[0])) : null,
     requestCount: totalRequests,
     pendingDelay: Number(BigInt(pendingDelay[1])) === 0 ? null : { value: Number(BigInt(pendingDelay[0])), readyAt: Number(BigInt(pendingDelay[1])) },
     pendingGuardian: Number(BigInt(pendingGuardian[1])) === 0 ? null : { value: normalizeHexAddress(pendingGuardian[0]), readyAt: Number(BigInt(pendingGuardian[1])) },

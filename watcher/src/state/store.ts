@@ -14,11 +14,25 @@ import type { Address, SettingsChangeRecord } from '../types.js';
 
 export const STATE_VERSION = 1;
 
+export interface ExecutedTransferRecord {
+  token: Address;
+  to: Address;
+  amount: string;
+  /** Unix seconds (block timestamp of execution). */
+  at: number;
+}
+
 /** JSON form of `RiskHistory`: bigints as decimal strings. */
 export interface StoredHistory {
   knownRecipients: Address[];
+  /** First execution timestamp per recipient (prevents instant trust within 24h). */
+  recipientFirstSeenAt?: Record<Address, number>;
+  /** Maximum executed amount per `${token}:${to}` key (decimal string). */
+  recipientMaxAmounts?: Record<string, string>;
   /** Executed amounts per token, oldest first. */
   pastAmounts: Record<Address, string[]>;
+  /** Recent executed transfers for rolling 24h cumulative outflow tracking. */
+  recentExecutions?: ExecutedTransferRecord[];
   recentRequestTimes: number[];
   settingsChanges: SettingsChangeRecord[];
 }

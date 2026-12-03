@@ -153,10 +153,31 @@ describe('config', () => {
     assert.equal(redact('abc', ['abc']), 'abc', 'too-short values are not treated as secrets');
     assert.ok(!errorMessage(new Error(`boom ${base.TELEGRAM_BOT_TOKEN}`), secretsOf(config)).includes('AAAA'));
   });
+
+  it('validates and redacts STARKNET_RPC_FALLBACK_URLS and HEARTBEAT_URL', () => {
+    const cfg = loadConfig({
+      ...base,
+      STARKNET_RPC_FALLBACK_URLS: 'https://backup1.example/rpc/KEY-B1, https://backup2.example/rpc/KEY-B2',
+      HEARTBEAT_URL: 'https://hc-ping.example/SECRET-PING-UUID',
+      HEARTBEAT_INTERVAL_SEC: '120',
+    });
+    assert.equal(cfg.rpcFallbackUrls.length, 2);
+    assert.equal(cfg.heartbeatIntervalSec, 120);
+    const summary = JSON.stringify(describeConfig(cfg));
+    assert.ok(!summary.includes('KEY-B1'));
+    assert.ok(!summary.includes('SECRET-PING-UUID'));
+    assert.ok(secretsOf(cfg).includes('https://hc-ping.example/SECRET-PING-UUID'));
+    assert.throws(() => loadConfig({ ...base, HEARTBEAT_URL: 'ftp://bad.example' }), /HEARTBEAT_URL/);
+    assert.throws(() => loadConfig({ ...base, STARKNET_RPC_FALLBACK_URLS: 'not-a-url' }), /STARKNET_RPC_FALLBACK_URLS/);
+  });
 });
 
 describe('auto-cancel policy', () => {
-  const assessment = (score: number) => ({ score, level: 'high' as const, reasons: [] });
+  const assessment = (score: number, reasons: Parameters<typeof decideAutoCancel>[0]['reasons'] = []) => ({
+    score,
+    level: 'high' as const,
+    reasons,
+  });
 
   it('is off unless enabled, needs a guardian key and respects the threshold', () => {
     assert.equal(decideAutoCancel(assessment(100), { enabled: false, threshold: 75 }, true).why, 'disabled');
@@ -164,5 +185,16 @@ describe('auto-cancel policy', () => {
     assert.equal(decideAutoCancel(assessment(74), { enabled: true, threshold: 75 }, true).why, 'below-threshold');
     const yes = decideAutoCancel(assessment(75), { enabled: true, threshold: 75 }, true);
     assert.deepEqual(yes, { cancel: true, why: 'score-at-or-above-threshold', score: 75, threshold: 75 });
+  });
+
+  it('skips auto-cancel on 1-wei dust spam to protect guardian gas, unless flagged by Vigilance', () => {
+    const policy = { enabled: true, threshold: 75 };
+    const dust = { amount: 1n, vaultBalance: 100_000n * 10n ** 18n };
+    assert.equal(decideAutoCancel(assessment(80), policy, true, dust).why, 'dust-spam-guard');
+
+    const flagged = assessment(85, [
+      { code: 'FLAGGED_RECIPIENT', points: 60, team: 'argus', alertId: 'a-1', severity: 'critical' },
+    ]);
+    assert.equal(decideAutoCancel(flagged, policy, true, dust).cancel, true);
   });
 });

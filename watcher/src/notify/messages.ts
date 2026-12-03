@@ -272,7 +272,7 @@ export function renderAlert(view: AlertView, ctx: RenderContext): OutgoingMessag
 
 // ------------------------------------------------------------------- manual cancel guide
 
-export type ManualCall = 'cancel' | 'cancel_delay_change' | 'cancel_guardian_change' | 'cancel_guardian_escape';
+export type ManualCall = 'cancel' | 'cancel_delay_change' | 'cancel_guardian_change' | 'cancel_guardian_escape' | 'freeze';
 
 export interface ManualCancelInput {
   vault: Address;
@@ -293,7 +293,9 @@ export function renderManualCancel(input: ManualCancelInput, lang: Language): Ou
   const title =
     input.call === 'cancel'
       ? tr ? `Transfer #${id} için iptal talimatı` : `How to cancel transfer #${id}`
-      : tr ? 'Değişikliği iptal etme talimatı' : 'How to cancel this change';
+      : input.call === 'freeze'
+        ? tr ? 'Kasayı acil dondurma talimatı' : 'How to emergency-freeze the vault'
+        : tr ? 'Değişikliği iptal etme talimatı' : 'How to cancel this change';
   const why = {
     'no-guardian-key': tr
       ? 'Bu izleyicide guardian anahtarı yok; iptali kasa sahibi veya guardian cüzdanı imzalamalı.'
@@ -470,6 +472,8 @@ export interface StatusInfo {
   delay: number;
   guardian: Address;
   guardianActive: boolean;
+  frozen?: boolean;
+  pendingUnfreeze?: number | null;
   pendingDelay: { value: number; readyAt: number } | null;
   pendingGuardian: { value: Address; readyAt: number } | null;
   guardianEscape: { value: Address; readyAt: number } | null;
@@ -489,6 +493,14 @@ export function renderStatus(info: StatusInfo, ctx: RenderContext): OutgoingMess
       info.guardianActive ? '✅' : '⚠️'
     }`,
   ];
+  if (info.frozen) {
+    lines.push(
+      `🧊 ${b(tr ? 'KASA DONDURULDU (ACİL DURUM)' : 'VAULT FROZEN (EMERGENCY)')}` +
+        (info.pendingUnfreeze
+          ? ` — ${escapeHtml(tr ? 'çözülme önerisi:' : 'unfreeze ready:')} ${escapeHtml(relative(info.pendingUnfreeze - ctx.now, ctx.lang))}`
+          : ''),
+    );
+  }
   if (info.pendingDelay) {
     lines.push(escapeHtml(`⏳ ${tr ? 'Gecikme değişikliği' : 'Delay change'} → ${formatDuration(info.pendingDelay.value, ctx.lang)}, ${relative(info.pendingDelay.readyAt - ctx.now, ctx.lang)}`));
   }
@@ -509,6 +521,80 @@ export function renderStatus(info: StatusInfo, ctx: RenderContext): OutgoingMess
   if (info.transfers.length > shown.length) {
     const extra = info.transfers.length - shown.length;
     lines.push(escapeHtml(tr ? `…ve ${extra} bekleyen transfer daha.` : `…and ${extra} more pending transfer(s).`));
+  }
+  return { html: lines.join('\n'), buttons: [] };
+}
+
+export function renderFreezeNotice(
+  input:
+    | { kind: 'submitted'; vault: Address; txHash: string; txUrl?: string }
+    | { kind: 'already-frozen'; vault: Address }
+    | { kind: 'failed'; vault: Address; error: string }
+    | { kind: 'frozen-event'; vault: Address; by: Canceller }
+    | { kind: 'unfrozen-event'; vault: Address; by: Canceller }
+    | { kind: 'unfreeze-proposed'; vault: Address; readyAt: number }
+    | { kind: 'unfreeze-cancelled'; vault: Address; by: Canceller },
+  ctx: RenderContext,
+): OutgoingMessage {
+  const tr = ctx.lang === 'tr';
+  const lines: string[] = [];
+  switch (input.kind) {
+    case 'submitted': {
+      const txRef = input.txUrl ? ` (${link(input.txUrl, tr ? 'işlem' : 'tx')})` : ` (${code(shortAddress(input.txHash))})`;
+      lines.push(
+        `🧊 ${b(tr ? 'Acil dondurma gönderildi' : 'Emergency freeze submitted')}${txRef}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+        escapeHtml(
+          tr
+            ? 'Onaylandığında yeni transfer istekleri ve bekleyen transferlerin gerçekleşmesi durdurulacak.'
+            : 'Once confirmed, new transfer requests and transfer executions are paused.',
+        ),
+      );
+      break;
+    }
+    case 'already-frozen':
+      lines.push(
+        `🧊 ${b(tr ? 'Kasa zaten dondurulmuş durumda' : 'Vault is already frozen')}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+      );
+      break;
+    case 'failed':
+      lines.push(
+        `⚠️ ${b(tr ? 'Kasa dondurulamadı' : 'Could not freeze vault')}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+        escapeHtml(input.error),
+      );
+      break;
+    case 'frozen-event':
+      lines.push(
+        `🧊 ${b(tr ? 'Kasa donduruldu' : 'Vault frozen')} — ${escapeHtml(cancellerLabel(input.by, ctx.lang))}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+        escapeHtml(
+          tr
+            ? 'Yeni transfer istekleri ve bekleyen transferlerin gerçekleşmesi durduruldu.'
+            : 'New transfer requests and pending transfer executions are paused.',
+        ),
+      );
+      break;
+    case 'unfrozen-event':
+      lines.push(
+        `🔓 ${b(tr ? 'Kasa dondurması kaldırıldı' : 'Vault unfrozen')} — ${escapeHtml(cancellerLabel(input.by, ctx.lang))}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+      );
+      break;
+    case 'unfreeze-proposed':
+      lines.push(
+        `⚠️ ${b(tr ? 'Kasa dondurmasını kaldırma önerildi' : 'Vault unfreeze proposed')}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+        `${b(tr ? 'Yürürlüğe girer:' : 'Takes effect:')} ${when(input.readyAt, ctx)}`,
+      );
+      break;
+    case 'unfreeze-cancelled':
+      lines.push(
+        `🧊 ${b(tr ? 'Çözülme önerisi iptal edildi' : 'Unfreeze proposal cancelled')} — ${escapeHtml(cancellerLabel(input.by, ctx.lang))}`,
+        `${b(tr ? 'Kasa:' : 'Vault:')} ${code(shortAddress(input.vault))}`,
+      );
+      break;
   }
   return { html: lines.join('\n'), buttons: [] };
 }
@@ -591,6 +677,7 @@ export function renderHelp(lang: Language): OutgoingMessage {
           escapeHtml('/status — kasa durumu ve bekleyen transferler'),
           escapeHtml('/history — son gerçekleşen ve iptal edilen transferler'),
           escapeHtml('/alerts — aktif güvenlik ekibi uyarıları'),
+          escapeHtml('/freeze — kasayı tek işlemle acil dondur (spam / saldırı durdur)'),
           escapeHtml('Bu bot asla seed phrase, özel anahtar veya şifre istemez.'),
         ].join('\n')
       : [
@@ -599,6 +686,7 @@ export function renderHelp(lang: Language): OutgoingMessage {
           escapeHtml('/status — vault status and pending transfers'),
           escapeHtml('/history — recent executed and cancelled transfers'),
           escapeHtml('/alerts — active verified security team alerts'),
+          escapeHtml('/freeze — emergency-freeze the vault in one tx (stops spam / thefts)'),
           escapeHtml('This bot never asks for a seed phrase, private key or password.'),
         ].join('\n');
   return { html, buttons: [] };

@@ -140,16 +140,18 @@ Every risk point comes from a pure function in [`watcher/src/risk/engine.ts`](wa
 |---|---|---:|
 | **Flagged recipient** | Recipient matches a verified, unexpired Vigilance security alert | `+60` |
 | **Recent escape / guardian / delay change** | Escape (`+35`), guardian change (`+30`), or delay decrease (`+25`) within 72 h | `+25` – `+35` |
+| **Cold-start large transfer** | Brand-new vault (`< 3` executed samples) moving ≥ `30%` of balance (single, pending, or 24h) | `+30` |
 | **Extreme amount spike** | Amount ≥ `10×` median of past executed transfers (≥ 3 samples) | `+30` |
-| **Nearly all balance (single or split)** | Single transfer **or cumulative pending transfers** ≥ `90%` of vault balance | `+30` |
-| **New recipient** | Recipient has never received a previously *executed* transfer | `+25` |
+| **Nearly all balance (single / split / 24h)** | Single transfer, cumulative pending, **or rolling 24h outflows** ≥ `85%` of balance | `+30` |
+| **New recipient / 24h cooldown** | Unseen recipient, or `< 24h`-old recipient driving ≥ `35%` outflow | `+25` |
+| **Recipient amount jump (anti dust-warming)** | Known recipient receiving ≥ `5×` its largest previously executed transfer | `+25` |
+| **Large balance share (single / split / 24h)** | Single transfer, cumulative pending, **or rolling 24h outflows** ≥ `35%` of balance | `+20` |
 | **Amount spike** | Amount ≥ `3×` median of past executed transfers | `+20` |
 | **Flagged token** | Token appears in a verified Vigilance security alert | `+20` |
-| **Large balance share (single or split)** | Single transfer **or cumulative pending transfers** ≥ `50%` of vault balance | `+15` |
 | **High velocity** | `3+` transfer requests within 60 minutes | `+15` |
 | **Unusual local hour** | Requested outside `ACTIVE_HOURS` (default `07-23`) in `USER_TZ` | `+10` |
 
-> Scores are capped at `100` (`0–24` 🟢 low · `25–49` 🟡 medium · `50–74` 🟠 high · `75–100` 🔴 critical). Auto-cancel defaults to **off** (`AUTO_CANCEL=false`, `RISK_THRESHOLD=75`).
+> Scores are capped at `100` (`0–24` 🟢 low · `25–49` 🟡 medium · `50–74` 🟠 high · `75–100` 🔴 critical). Auto-cancel defaults to **off** (`AUTO_CANCEL=false`, `RISK_THRESHOLD=75`) and includes a **dust-spam gas guard** so 1-wei griefing floods cannot drain the guardian's gas STRK.
 
 ---
 
@@ -160,10 +162,11 @@ These invariants are enforced in code and verified by automated tests — none o
 | # | Invariant | How It's Enforced |
 |---|---|---|
 | **1** | **No seed phrase, no spending key** | Monitoring uses public addresses only. The watcher raises `SafetyError` and refuses to start if `GUARDIAN_ADDRESS === vault.owner`. |
-| **2** | **Cancel-only guardian** | On `DelayedVault`, the guardian can only call `cancel`, `cancel_delay_change`, and `cancel_guardian_change`. A stolen guardian key can never move or redirect funds. |
-| **3** | **Escape hatch & clean state** | `trigger_guardian_escape` lets the owner remove a rogue guardian after `max(7 days, delay)` (not cancellable by the guardian). Completing `escape_guardian` clears pending guardian proposals, and `apply_guardian` clears any stale escape. |
-| **4** | **AI never decides or acts** | `decideAutoCancel` takes only the rule engine's numeric score and user policy — never LLM text. Untrusted chain/alert inputs and model outputs are strictly sanitized. |
-| **5** | **Secrets stay out of git & logs** | `.env` is git-ignored, state files are written atomically with mode `0600`, and logs redact tokens, keys, RPC URLs (including paths, query params, and passwords), and encoded/hex variants. |
+| **2** | **Cancel-only & emergency-freeze guardian** | On `DelayedVault`, the guardian can only call `cancel`, `cancel_delay_change`, `cancel_guardian_change`, `freeze`, and `cancel_unfreeze`. One `/freeze` tx halts spam/executions immediately; a stolen guardian key can still never move funds. |
+| **3** | **Escape hatch & auto-unfreeze** | `trigger_guardian_escape` removes a rogue guardian after `max(7 days, delay)` (not cancellable by the guardian) and **automatically unfreezes** the vault so a rogue guardian cannot DoS forever. |
+| **4** | **AI never decides or acts** | `decideAutoCancel` takes only the rule engine's numeric score, dust guard, and user policy — never LLM text. Untrusted chain/alert inputs and model outputs are strictly sanitized. |
+| **5** | **Multi-RPC failover & dead-man's-switch** | Configure backup RPCs via `STARKNET_RPC_FALLBACK_URLS` and an external liveness monitor (`HEARTBEAT_URL`, e.g. Healthchecks.io) that alerts you immediately if the watcher crashes or loses chain access. |
+| **6** | **Secrets stay out of git & logs** | `.env` is git-ignored, state files are written atomically with mode `0600`, and logs redact tokens, keys, RPC/heartbeat URLs (including paths, query params, and passwords), and encoded/hex variants. |
 
 Full attack matrix & residual risks: [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 
@@ -334,8 +337,8 @@ l1-guardian/
 
 | Suite | Count | What It Covers |
 |---|---:|---|
-| **Cairo contracts** (`snforge test`) | **40 tests** | Access control, transfer delays, settings changes, guardian escape & mutual cleanup, raw RPC event layouts, delay fuzzing |
-| **Watcher** (`npm test`) | **123 tests** | Risk rules & split-drain detection, prompt-injection sanitizer, Telegram auth & abortable polling, secret redaction, atomic state persistence, Starknet JSON-RPC adapter (legacy `balanceOf`, nonce tracking, receipts), and full E2E theft scenarios |
+| **Cairo contracts** (`snforge test`) | **45 tests** | Access control, transfer delays, settings changes, emergency freeze/unfreeze & rogue-guardian auto-unfreeze, guardian escape & mutual cleanup, raw RPC event layouts, delay fuzzing |
+| **Watcher** (`npm test`) | **131 tests** | Risk rules (cold-start, dust-probe warming, rolling 24h & split-drain), dust-spam gas guard, `/freeze` command, multi-RPC failover, heartbeat/secret redaction, prompt-injection sanitizer, Telegram auth & abortable polling, atomic state persistence, Starknet JSON-RPC adapter, and full E2E theft scenarios |
 | **Demo smoke test** | CI | Runs `npm run demo -- --pace 0` on every push (Node 22 & 24) asserting `0 STRK` stolen |
 
 > **Verification scope:** All contract, JSON-RPC, Telegram, and Claude paths are tested against local fakes/emulators in CI. Live Sepolia deployment, live Telegram Bot API, and live Claude API verification are scheduled for M1–M2.

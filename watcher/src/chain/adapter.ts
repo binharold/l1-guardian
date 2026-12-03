@@ -60,6 +60,10 @@ export interface GuardianActions {
   cancelTransfer(id: bigint): Promise<string>;
   cancelDelayChange(): Promise<string>;
   cancelGuardianChange(): Promise<string>;
+  /** Emergency-freezes the vault in one transaction (pauses requests & executions). */
+  freezeVault?(): Promise<string>;
+  /** Cancels a pending unfreeze proposal while frozen. */
+  cancelUnfreeze?(): Promise<string>;
   /** Waits for the transaction; `unknown` when its outcome could not be read or wait was aborted. */
   waitForConfirmation(txHash: string, signal?: AbortSignal): Promise<TxOutcome>;
 }

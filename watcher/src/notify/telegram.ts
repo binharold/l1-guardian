@@ -227,9 +227,11 @@ export function authorizeCommand(message: unknown, expectedChatId: string): Comm
         ? 'history'
         : name === 'alerts'
           ? 'alerts'
-          : name === 'start' || name === 'help'
-            ? 'help'
-            : undefined;
+          : name === 'freeze'
+            ? 'freeze'
+            : name === 'start' || name === 'help'
+              ? 'help'
+              : undefined;
   if (!command) return { ok: false, reason: 'not-a-command' };
   return { ok: true, command, ref: { chatId: expectedChatId, messageId: message.message_id as number } };
 }

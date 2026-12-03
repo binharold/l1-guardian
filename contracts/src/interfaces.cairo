@@ -61,6 +61,21 @@ pub trait IDelayedVault<TContractState> {
     /// Aborts an escape in progress. Owner only: deliberately not the guardian.
     fn cancel_guardian_escape(ref self: TContractState);
 
+    // -------------------------------------------------------- emergency freeze
+
+    /// Pauses new transfer requests and executions in a single transaction, stopping
+    /// spam/gas-drain griefing or in-flight thefts while keys are rotated. Owner or guardian.
+    fn freeze(ref self: TContractState);
+
+    /// Proposes unfreezing the vault. Owner only. Applicable after the current delay.
+    fn propose_unfreeze(ref self: TContractState);
+
+    /// Completes a ready unfreeze proposal. Owner only.
+    fn apply_unfreeze(ref self: TContractState);
+
+    /// Cancels a pending unfreeze proposal. Owner or guardian.
+    fn cancel_unfreeze(ref self: TContractState);
+
     // -------------------------------------------------------------------- views
 
     fn get_request(self: @TContractState, id: u64) -> TransferRequest;
@@ -73,6 +88,9 @@ pub trait IDelayedVault<TContractState> {
     fn get_guardian_escape(self: @TContractState) -> GuardianEscape;
     /// `max(MIN_ESCAPE_PERIOD, delay)`: an escape is never faster than any other change.
     fn get_escape_period(self: @TContractState) -> u64;
+    fn is_frozen(self: @TContractState) -> bool;
+    /// Ready timestamp of a pending unfreeze, or `0` when none is queued.
+    fn get_pending_unfreeze(self: @TContractState) -> u64;
 }
 
 /// The subset of ERC-20 the vault relies on.
