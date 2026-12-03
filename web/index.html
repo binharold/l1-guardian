@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>L1 Guardian — Deliberation Is the Lock. L1 Guardian Is the Alarm System.</title>
+    <meta
+      name="description"
+      content="Open-source Starknet vault watcher, deterministic 0-100 transfer risk engine, cancel-only guardian, and interactive theft simulator built for Starknet L1 Deliberation & Vigilance."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="L1 Guardian — Security Alarm System for Starknet Deliberation" />
+    <meta
+      property="og:description"
+      content="Watches timelocked Starknet vaults by public address, scores every transfer with pure rules, alerts on Telegram, and stops thefts with a cancel-only guardian."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="L1 Guardian — Security Alarm System for Starknet" />
+    <meta
+      name="twitter:description"
+      content="Try the interactive theft simulator and read-only Sepolia Vault Inspector. Zero seed phrases. Cancel-only guardian."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href="#" class="brand">
+          <svg class="brand-mark" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+            <rect width="64" height="64" rx="14" fill="#141518" />
+            <path
+              d="M32 10L50 17.5V31.5C50 43.2 42.3 51.4 32 55C21.7 51.4 14 43.2 14 31.5V17.5L32 10Z"
+              stroke="#F6F4EF"
+              stroke-width="3"
+              stroke-linejoin="round"
+            />
+            <circle cx="32" cy="32" r="9.5" stroke="#F6F4EF" stroke-width="2.5" />
+            <path d="M32 26.5V32.5L36.2 35" stroke="#D97706" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>L1 Guardian</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a href="#simulator" data-i18n="navSimulator">Simulator</a>
+          <a href="#inspector" data-i18n="navInspector">Vault Inspector</a>
+          <a href="#rules" data-i18n="navRules">Risk Rules</a>
+          <a href="#security" data-i18n="navSecurity">Security</a>
+          <a href="#quickstart" data-i18n="navQuickStart">Quick Start</a>
+        </nav>
+
+        <div class="header-actions">
+          <div class="lang-switch" role="group" aria-label="Language">
+            <button type="button" class="lang-btn active" data-lang="en" id="lang-en">EN</button>
+            <button type="button" class="lang-btn" data-lang="tr" id="lang-tr">TR</button>
+          </div>
+          <a
+            href="https://github.com/binharold/l1-guardian"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-secondary btn-sm"
+          >
+            GitHub
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <p class="eyebrow" data-i18n="heroEyebrow">Starknet L1 Deliberation &amp; Vigilance Infrastructure</p>
+            <h1 data-i18n="heroTitle">Deliberation is the lock. L1 Guardian is the alarm system.</h1>
+            <p class="hero-lead" data-i18n="heroLead">
+              A timelocked transfer only protects funds if someone watches the window. L1 Guardian monitors your Starknet vault by
+              public address, scores every request with deterministic rules, alerts you on Telegram, and stops thefts with a
+              cancel-only guardian key.
+            </p>
+            <div class="hero-cta">
+              <a href="#simulator" class="btn btn-primary" data-i18n="ctaSim">Launch Theft Simulator</a>
+              <a href="#inspector" class="btn btn-secondary" data-i18n="ctaInspect">Inspect a Vault</a>
+            </div>
+            <div class="hero-meta">
+              <span><strong data-i18n="metaTests">163 automated tests</strong></span>
+              <span><strong data-i18n="metaDeps">2 runtime deps</strong></span>
+              <span><strong data-i18n="metaLicense">Apache-2.0</strong></span>
+              <span data-i18n="metaStatus">Sepolia Prototype</span>
+            </div>
+          </div>
+
+          <aside class="pipeline-card" aria-label="Protection pipeline">
+            <p class="pipeline-title" data-i18n="pipeTitle">Protect first · Talk second · Explain last</p>
+            <ol class="pipeline-steps">
+              <li class="pipeline-step">
+                <span class="step-num">1</span>
+                <div>
+                  <h3 data-i18n="pipe1Title">Watch by public address</h3>
+                  <p data-i18n="pipe1Body">Reads DelayedVault events and balances over JSON-RPC. Never touches a seed phrase or spending key.</p>
+                </div>
+              </li>
+              <li class="pipeline-step">
+                <span class="step-num">2</span>
+                <div>
+                  <h3 data-i18n="pipe2Title">Score with pure rules (0–100)</h3>
+                  <p data-i18n="pipe2Body">Deterministic checks for recipient history, amount spikes, cumulative split drains, unusual hours, velocity, and signed security alerts.</p>
+                </div>
+              </li>
+              <li class="pipeline-step">
+                <span class="step-num">3</span>
+                <div>
+                  <h3 data-i18n="pipe3Title">Cancel before talking</h3>
+                  <p data-i18n="pipe3Body">When auto-cancel is enabled and score crosses threshold, the cancel-only guardian submits cancel(id) before waiting on Telegram.</p>
+                </div>
+              </li>
+              <li class="pipeline-step">
+                <span class="step-num">4</span>
+                <div>
+                  <h3 data-i18n="pipe4Title">Alert &amp; optional AI summary</h3>
+                  <p data-i18n="pipe4Body">Sends a Telegram card with one-tap Cancel. Optional Claude summary arrives later as sanitized, non-authoritative display text.</p>
+                </div>
+              </li>
+            </ol>
+            <p class="prototype-note" data-i18n="prototypeNote">
+              Prototype on Starknet Sepolia · Not externally audited · Do not use with mainnet funds.
+            </p>
+          </aside>
+        </div>
+      </section>
+
+      <section class="section" id="simulator">
+        <div class="container">
+          <div class="section-header">
+            <p class="eyebrow" data-i18n="simEyebrow">Interactive Theft Simulator</p>
+            <h2 data-i18n="simTitle">Test the rule engine in your browser</h2>
+            <p data-i18n="simDesc">
+              Runs the exact deterministic risk rules from watcher/src/risk/engine.ts (vault balance 118,500 STRK, median 500 STRK,
+              active hours 07–23). Pick an attack scenario or tune every parameter live.
+            </p>
+          </div>
+
+          <div class="preset-bar" role="group" aria-label="Attack presets">
+            <button type="button" class="preset-btn" data-preset="routine" id="preset-routine" data-i18n="presetRoutine">
+              Routine Payment
+            </button>
+            <button type="button" class="preset-btn active" data-preset="drain" id="preset-drain" data-i18n="presetDrain">
+              03:12 Vault Drain
+            </button>
+            <button type="button" class="preset-btn" data-preset="split" id="preset-split" data-i18n="presetSplit">
+              Split Drain (2 × 49%)
+            </button>
+            <button type="button" class="preset-btn" data-preset="vigilance" id="preset-vigilance" data-i18n="presetVigilance">
+              Vigilance Drainer Alert
+            </button>
+            <button type="button" class="preset-btn" data-preset="delay" id="preset-delay" data-i18n="presetDelay">
+              Settings Attack
+            </button>
+          </div>
+
+          <div class="sim-layout">
+            <div class="panel">
+              <p class="panel-title" data-i18n="controlsTitle">Transfer &amp; Policy Controls</p>
+
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="sim-amount" data-i18n="labelAmount">Transfer amount</label>
+                  <span class="control-value" id="val-amount">118,000 STRK</span>
+                </div>
+                <input type="range" id="sim-amount" min="100" max="118500" step="100" value="118000" />
+              </div>
+
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="sim-pending" data-i18n="labelPending">Other pending transfers (same token)</label>
+                  <span class="control-value" id="val-pending">0 STRK</span>
+                </div>
+                <input type="range" id="sim-pending" min="0" max="100000" step="1000" value="0" />
+                <p class="control-hint" data-i18n="hintPending">
+                  Catches split-transfer structuring drains (e.g. 2 × 49% of vault).
+                </p>
+              </div>
+
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="sim-hour" data-i18n="labelHour">Local request hour (Europe/Istanbul)</label>
+                  <span class="control-value" id="val-hour">03:12</span>
+                </div>
+                <input type="range" id="sim-hour" min="0" max="23" step="1" value="3" />
+                <p class="control-hint" data-i18n="hintHour">Normal active window: 07:00 – 23:00</p>
+              </div>
+
+              <div class="toggle-grid">
+                <label class="toggle-row">
+                  <input type="checkbox" id="sim-new-recipient" checked />
+                  <span class="toggle-text">
+                    <strong data-i18n="chkNewRecipient">Unknown recipient address</strong>
+                    <span data-i18n="chkNewRecipientSub">No previously executed transfer to this address</span>
+                  </span>
+                  <span class="toggle-pts">+25</span>
+                </label>
+
+                <label class="toggle-row">
+                  <input type="checkbox" id="sim-velocity" />
+                  <span class="toggle-text">
+                    <strong data-i18n="chkVelocity">High request velocity</strong>
+                    <span data-i18n="chkVelocitySub">3 or more transfer requests within 60 minutes</span>
+                  </span>
+                  <span class="toggle-pts">+15</span>
+                </label>
+
+                <label class="toggle-row">
+                  <input type="checkbox" id="sim-flagged-recipient" />
+                  <span class="toggle-text">
+                    <strong data-i18n="chkFlaggedRecipient">Vigilance alert: flagged recipient</strong>
+                    <span data-i18n="chkFlaggedRecipientSub">ed25519-signed alert from trusted team “argus”</span>
+                  </span>
+                  <span class="toggle-pts">+60</span>
+                </label>
+
+                <label class="toggle-row">
+                  <input type="checkbox" id="sim-flagged-token" />
+                  <span class="toggle-text">
+                    <strong data-i18n="chkFlaggedToken">Vigilance alert: flagged token</strong>
+                    <span data-i18n="chkFlaggedTokenSub">Token mentioned in an active trusted security alert</span>
+                  </span>
+                  <span class="toggle-pts">+20</span>
+                </label>
+              </div>
+
+              <div class="field">
+                <label for="sim-settings" data-i18n="labelSettings">Recent vault settings change (&lt; 72h)</label>
+                <select id="sim-settings">
+                  <option value="none" data-i18n="optNone">None</option>
+                  <option value="delay" data-i18n="optDelay">Delay shortened (+25)</option>
+                  <option value="guardian" data-i18n="optGuardian">Guardian change proposed (+30)</option>
+                  <option value="escape" data-i18n="optEscape">Guardian escape triggered (+35)</option>
+                </select>
+              </div>
+
+              <hr class="policy-divider" />
+
+              <div class="toggle-grid">
+                <label class="toggle-row">
+                  <input type="checkbox" id="sim-autocancel" />
+                  <span class="toggle-text">
+                    <strong data-i18n="chkAutoCancel">Enable Auto-Cancel policy</strong>
+                    <span data-i18n="chkAutoCancelSub">Rule engine (never AI) cancels automatically at or above threshold</span>
+                  </span>
+                  <span class="toggle-pts">OPT-IN</span>
+                </label>
+              </div>
+
+              <div class="control-group">
+                <div class="control-label-row">
+                  <label for="sim-threshold" data-i18n="labelThreshold">Auto-cancel threshold</label>
+                  <span class="control-value" id="val-threshold">75/100</span>
+                </div>
+                <input type="range" id="sim-threshold" min="50" max="95" step="5" value="75" />
+              </div>
+            </div>
+
+            <div class="sim-output">
+              <div class="score-summary">
+                <div class="score-top">
+                  <div class="score-number" id="score-number">95<span class="score-denom">/100</span></div>
+                  <span class="level-tag level-critical" id="level-tag">🔴 critical</span>
+                </div>
+                <div class="meter-track" aria-hidden="true">
+                  <div class="meter-fill" id="meter-fill"></div>
+                  <div class="meter-threshold hidden" id="meter-threshold"></div>
+                </div>
+                <div class="policy-verdict" id="policy-verdict"></div>
+              </div>
+
+              <div class="tg-frame" aria-live="polite">
+                <div class="tg-topbar">
+                  <div class="tg-bot-meta">
+                    <span class="tg-bot-name">L1 Guardian Bot</span>
+                    <span class="tg-bot-sub" data-i18n="tgBotSub">cancel-only guardian · private chat</span>
+                  </div>
+                  <button type="button" class="tg-reset-btn" id="tg-reset-btn" data-i18n="tgReset">Reset</button>
+                </div>
+                <div class="tg-bubble" id="tg-bubble"></div>
+                <div class="tg-buttons" id="tg-buttons"></div>
+                <div class="tg-toast" id="tg-toast"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="inspector">
+        <div class="container">
+          <div class="section-header">
+            <p class="eyebrow" data-i18n="inspEyebrow">Read-Only On-Chain Tool</p>
+            <h2 data-i18n="inspTitle">Starknet Sepolia Vault Inspector</h2>
+            <p data-i18n="inspDesc">
+              Queries any deployed DelayedVault directly from your browser over Starknet JSON-RPC. Read-only, zero keys, zero wallet
+              prompts.
+            </p>
+          </div>
+
+          <div class="panel">
+            <form class="inspector-form" id="inspector-form">
+              <div class="field">
+                <label for="insp-rpc" data-i18n="inspRpcLabel">Starknet Sepolia RPC URL</label>
+                <input
+                  type="url"
+                  id="insp-rpc"
+                  class="mono"
+                  placeholder="https://starknet-sepolia.g.alchemy.com/starknet/version/rpc/v0_8/..."
+                  required
+                />
+              </div>
+              <div class="field">
+                <label for="insp-vault" data-i18n="inspVaultLabel">DelayedVault Address</label>
+                <input type="text" id="insp-vault" class="mono" placeholder="0x0..." required />
+              </div>
+              <button type="submit" class="btn btn-primary" id="insp-submit-btn" data-i18n="inspBtnInspect">
+                Inspect Live Vault
+              </button>
+            </form>
+
+            <div class="inspector-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="insp-sample-btn" data-i18n="inspBtnSample">
+                Load Sample Vault
+              </button>
+              <span class="inspector-status" id="inspector-status"></span>
+            </div>
+
+            <div class="inspector-result hidden" id="inspector-result"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="rules">
+        <div class="container">
+          <div class="section-header">
+            <p class="eyebrow" data-i18n="rulesEyebrow">Transparent Scoring</p>
+            <h2 data-i18n="rulesTitle">Every point has a deterministic reason</h2>
+            <p data-i18n="rulesDesc">
+              Zero black-box models. Scores are capped at 100 and every single point is explained in the alert.
+            </p>
+          </div>
+
+          <div class="data-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="thSignal">Signal</th>
+                  <th data-i18n="thCondition">Trigger Condition</th>
+                  <th class="num-col" data-i18n="thPoints">Points</th>
+                </tr>
+              </thead>
+              <tbody id="risk-table-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="security">
+        <div class="container">
+          <div class="section-header">
+            <p class="eyebrow" data-i18n="secEyebrow">Hard Invariants</p>
+            <h2 data-i18n="secTitle">Five rules that cannot be weakened</h2>
+            <p data-i18n="secDesc">
+              Enforced in Cairo contract access control and TypeScript service boundaries, verified by 163 automated tests.
+            </p>
+          </div>
+
+          <div class="invariant-list">
+            <article class="invariant-item">
+              <div class="invariant-num">01</div>
+              <h3 data-i18n="inv1Title">No seed phrase, no spending key</h3>
+              <p data-i18n="inv1Body">
+                Monitoring uses public addresses only. The watcher raises SafetyError and refuses to start if GUARDIAN_ADDRESS equals
+                the vault owner.
+              </p>
+            </article>
+            <article class="invariant-item">
+              <div class="invariant-num">02</div>
+              <h3 data-i18n="inv2Title">Cancel-only guardian role</h3>
+              <p data-i18n="inv2Body">
+                On DelayedVault, the guardian can only call cancel, cancel_delay_change, and cancel_guardian_change. A compromised
+                guardian can never move funds.
+              </p>
+            </article>
+            <article class="invariant-item">
+              <div class="invariant-num">03</div>
+              <h3 data-i18n="inv3Title">7-day escape hatch &amp; clean state</h3>
+              <p data-i18n="inv3Body">
+                A rogue guardian can be removed after max(7 days, delay) via trigger_guardian_escape. Applying a normal guardian
+                change also clears any stale escape.
+              </p>
+            </article>
+            <article class="invariant-item">
+              <div class="invariant-num">04</div>
+              <h3 data-i18n="inv4Title">AI never decides or acts</h3>
+              <p data-i18n="inv4Body">
+                Auto-cancel depends solely on the rule engine score. Optional Claude summaries are NFKC-normalized, filtered against
+                links/handles/secret-talk/hex, and displayed as read-only text.
+              </p>
+            </article>
+            <article class="invariant-item">
+              <div class="invariant-num">05</div>
+              <h3 data-i18n="inv5Title">Burst-safe nonces &amp; secret firewall</h3>
+              <p data-i18n="inv5Body">
+                Guardian submissions serialize monotonic nonces with backoff retries. State files are atomic 0600 JSON, and logs
+                redact tokens, keys, and RPC URL credentials.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="quickstart">
+        <div class="container">
+          <div class="section-header">
+            <p class="eyebrow" data-i18n="qsEyebrow">Run It Yourself</p>
+            <h2 data-i18n="qsTitle">Quick start &amp; self-hosting</h2>
+            <p data-i18n="qsDesc">
+              Try the full end-to-end simulation in seconds, run the Cairo Foundry suite, or self-host the 24/7 watcher with Docker.
+            </p>
+          </div>
+
+          <div class="code-grid">
+            <div class="code-card">
+              <div class="code-card-head">
+                <h3 data-i18n="qsCard1">1. Zero-Setup Terminal Demo</h3>
+                <button type="button" class="copy-btn" data-copy="cmd-demo" data-i18n="qsCopy">Copy</button>
+              </div>
+              <pre id="cmd-demo">cd watcher &amp;&amp; npm ci
+npm run demo
+# Turkish alerts:
+npm run demo -- --lang tr</pre>
+            </div>
+
+            <div class="code-card">
+              <div class="code-card-head">
+                <h3 data-i18n="qsCard2">2. Cairo Contract Suite</h3>
+                <button type="button" class="copy-btn" data-copy="cmd-cairo" data-i18n="qsCopy">Copy</button>
+              </div>
+              <pre id="cmd-cairo">cd contracts
+scarb fmt --check
+scarb build
+snforge test</pre>
+            </div>
+
+            <div class="code-card">
+              <div class="code-card-head">
+                <h3 data-i18n="qsCard3">3. Self-Host Watcher (Docker)</h3>
+                <button type="button" class="copy-btn" data-copy="cmd-docker" data-i18n="qsCopy">Copy</button>
+              </div>
+              <pre id="cmd-docker">docker build -t l1-guardian ./watcher
+docker run -d --restart unless-stopped \
+  --env-file ./watcher/.env \
+  -v l1g-data:/data l1-guardian</pre>
+            </div>
+          </div>
+
+          <p class="deploy-note" data-i18n="deployNote">
+            Architecture note: this interactive showcase &amp; read-only Vault Inspector is a static site (Netlify-ready via
+            netlify.toml). The 24/7 watcher service runs in Node.js or Docker so it can maintain a persistent Telegram long-poll
+            connection and local 0600 state.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span data-i18n="footerLeft">L1 Guardian · Open-source security infrastructure for Starknet L1</span>
+        <div class="footer-links">
+          <a href="https://github.com/binharold/l1-guardian" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <a href="https://github.com/binharold/l1-guardian/blob/HEAD/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+          <a href="https://github.com/binharold/l1-guardian/blob/HEAD/docs/THREAT_MODEL.md" target="_blank" rel="noopener noreferrer">Threat Model</a>
+          <a href="https://github.com/binharold/l1-guardian/blob/HEAD/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+        </div>
+      </div>
+    </footer>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

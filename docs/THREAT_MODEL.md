@@ -172,7 +172,7 @@ like a theft.
 - Recipients become known after an executed transfer, so repeated payments stop scoring as new.
 - Reminders go out only for unacknowledged high or critical alerts (including failed auto-cancels),
   once, shortly before execution.
-- The false-positive rate at the default threshold is a grant KPI.
+- False-positive rates at the default threshold should be measured and tuned as usage grows.
 
 ### 8. Other threats
 
