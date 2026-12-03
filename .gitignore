@@ -1,0 +1,25 @@
+# Secrets: never commit real configuration.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+keystore*.json
+account*.json
+
+# Node / watcher
+node_modules/
+watcher/dist/
+watcher/.data/
+*.log
+coverage/
+
+# Cairo / Scarb
+contracts/target/
+.snfoundry_cache/
+.snfoundry_versioned_programs/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
