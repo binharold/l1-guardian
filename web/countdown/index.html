@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101112">
+  <meta name="description" content="A community countdown to the public testnet target for Starknet’s post-quantum L1.">
+  <meta property="og:title" content="Starknet L1 · Testnet countdown">
+  <meta property="og:description" content="Follow the public testnet target for Starknet’s post-quantum base layer.">
+  <title>Starknet L1 · Testnet countdown</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./countdown.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <a class="wordmark" href="./" aria-label="Starknet L1 countdown home"><span class="mark" aria-hidden="true"></span>Starknet <strong>L1</strong></a>
+      <a class="source" href="https://www.starknet.io/L1/">L1 vision <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main>
+      <section class="hero" aria-labelledby="title">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="signal" aria-hidden="true"></span> Public testnet countdown</p>
+          <h1 id="title">Starknet L1<span>.</span><br><span class="outline">Post-quantum.</span></h1>
+          <p class="intro">A new base layer for STRK, designed around hash-based signatures and ZK-STARK proofs.</p>
+        </div>
+        <canvas id="orbital" aria-hidden="true"></canvas>
+
+        <div class="countdown-panel">
+          <div class="countdown" role="timer" aria-label="Time remaining until the estimated testnet target">
+            <div class="unit"><span id="days">--</span><span>Days</span></div>
+            <div class="unit"><span id="hours">--</span><span>Hours</span></div>
+            <div class="unit"><span id="minutes">--</span><span>Minutes</span></div>
+            <div class="unit"><span id="seconds">--</span><span>Seconds</span></div>
+          </div>
+          <div class="progress" aria-hidden="true"><i id="progress"></i></div>
+          <p class="target"><span id="timer-label">Estimated testnet target</span> <time id="target-time" datetime="2027-01-17T16:39:49Z">17 Jan 2027 · 16:39 UTC</time></p>
+          <noscript><p class="note">Enable JavaScript to see the live countdown.</p></noscript>
+        </div>
+      </section>
+
+      <div class="milestones">
+        <section>
+          <h2>Public testnet</h2>
+          <p>The estimate adds 45 days to Eli Ben-Sasson’s December 3 announcement. The exact launch time is still pending.</p>
+          <a href="https://x.com/EliBenSasson/status/2128529650976473282">Read the announcement <span aria-hidden="true">↗</span></a>
+        </section>
+        <section>
+          <h2>Mainnet <span>Q1 2027</span></h2>
+          <p>Starknet is targeting the first quarter of 2027 for the new chain’s mainnet.</p>
+        </section>
+      </div>
+    </main>
+    <footer>Community tracker <span>All times in UTC</span></footer>
+  </div>
+</body>
+</html>
