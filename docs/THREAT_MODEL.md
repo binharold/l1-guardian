@@ -11,7 +11,7 @@ L1 documentation.
 |---|---|---|
 | Funds | DelayedVault | The owner, through request, wait for the delay, execute |
 | Owner key | The owner's wallet (an account contract) | The owner only. L1 Guardian never sees it. |
-| Guardian key | Watcher host, `GUARDIAN_PRIVATE_KEY` | Cancel transfers and pending setting changes; nothing else |
+| Guardian key | Watcher host, `GUARDIAN_PRIVATE_KEY` | Cancel transfers and pending setting/unfreeze changes, or `freeze` the vault; nothing else |
 | Telegram bot token | Watcher host, `TELEGRAM_BOT_TOKEN` | Send messages as the bot, read button presses |
 | Telegram chat | The owner's Telegram account | Press **It was me** and **Cancel** |
 | Anthropic API key (optional) | Watcher host, `ANTHROPIC_API_KEY` | Spend API credit |
@@ -24,12 +24,24 @@ L1 documentation.
 |---|---|---|
 | Only the owner can request or execute a transfer | `assert_only_owner` in the vault | `test_guardian_cannot_request_transfer`, `test_guardian_cannot_execute`, `test_stranger_cannot_request_transfer` |
 | A transfer executes only after the delay | `TOO_EARLY` check | `test_execute_before_delay_fails`, `test_fuzz_execution_waits_exactly_the_delay` |
-| The guardian can cancel, nothing more | Role checks in every entry point | `test_guardian_can_cancel*`, the tests above |
+| The guardian can only cancel or freeze, nothing more | Role checks in every entry point | `test_guardian_can_cancel*`, `test_guardian_freeze_stops_spam_and_blocks_execution`, `test_unfreeze_respects_delay_and_guardian_can_cancel`, the tests above |
 | Shortening the delay or replacing the guardian waits the current delay | `propose_*` / `apply_*` with `ready_at = now + delay` | `test_delay_change_is_itself_delayed`, `test_guardian_change_is_delayed` |
-| The guardian cannot block its own removal forever | Escape hatch: `max(7 days, delay)`, owner-only cancel | `test_owner_escapes_a_guardian_that_blocks_its_replacement` |
+| The guardian cannot block its own removal forever | Escape hatch: `max(7 days, delay)`, owner-only cancel, and `escape_guardian` automatically unfreezes the vault | `test_owner_escapes_a_guardian_that_blocks_its_replacement`, `test_guardian_escape_automatically_unfreezes_rogue_guardian_freeze` |
 | The watcher never holds the owner key | `SafetyError` when the guardian address is the owner | e2e: *refuses to run when the configured guardian key is the owner key* |
 | Auto-cancel decisions never depend on model output | `decideAutoCancel(assessment, policy, guardianAvailable)` takes no text | e2e: *never lets model output trigger anything* |
 | Protective actions never wait for Telegram or the model | Cancel is submitted before the alert is sent | e2e: *auto-cancels ... before the alert is even sent*, *keeps protecting when Telegram is down* |
+
+## Monitoring health & wallet display states
+
+Silence from a monitoring system must never be ambiguous. A wallet integrating L1 Guardian needs to distinguish **"no alert (actively watched)"** from **"no one is watching"**, while preserving full self-custody liveness: because the guardian is strictly cancel/freeze-only and never sits in the execution path, watcher downtime degrades *safety automation* back to the raw on-chain timelock and never locks owner funds.
+
+| State | Trigger / SDK signal | What the wallet displays | Automated protection active | Owner actions available (via wallet) |
+|---|---|---|---|---|
+| **Healthy** | Poll succeeded within `2 × pollInterval` (`lag < 2 × pollInterval`, well below `delay`); primary RPC healthy; `guardianStatus === 'active'` (matches on-chain `get_guardian()`) with gas; notification channel & (if configured) Vigilance feed fresh. | Green **"Guarded · Synced block #N (Xs ago)"** badge + active policy (`Auto-cancel ≥ threshold` or `Alert-only`, `Delay`). Silence unambiguously means *no anomaly up to block #N*. | Full — deterministic scoring, `ed25519` Vigilance re-scoring, on-chain auto-cancel, and instant alerts / 1-tap cancel. | All on-chain owner actions (`request_transfer`, `execute` after delay, `cancel`, `freeze`, `propose_unfreeze` / `apply_unfreeze`, `propose_delay` / `propose_guardian`, `trigger_guardian_escape` / `cancel_guardian_escape`) + 1-tap guardian cancel / `/freeze`. |
+| **Degraded** | Watcher is still reading chain state, **but** a sub-component is impaired: (a) primary RPC failed over to `STARKNET_RPC_FALLBACK_URLS` or block lag `> 2 × pollInterval` (still `< 25%` of `delay`); (b) notifier (Telegram/push) unreachable or Vigilance feed stale; **or** (c) guardian signer missing, mismatched (`guardianStatus !== 'active'`), out of gas, or last `auto-cancel-failed`. | Amber **"Monitoring Degraded — [specific fault]"** banner with last synced block & age (e.g., *"Alerts delayed — on-chain auto-cancel still active"* vs *"Auto-cancel unavailable — manual wallet cancel required"*). Never renders a quiet green state; warns before queuing new high-value transfers. | Partial by sub-fault: if notifier/LLM/feed is down, on-chain auto-cancel still fires (*protect-first* ordering); if guardian signer is unavailable/mismatched, alerts still fire with manual cancel instructions, but auto-cancel cannot submit on-chain. | **All on-chain owner actions remain 100% available directly from the owner's wallet** (`cancel(id)`, `freeze()`, `request_transfer`, `execute`, settings & escape entry points). Wallet surfaces direct **"Cancel On-Chain"** / **"Freeze Vault"** CTAs for any pending request. |
+| **Offline** | Missed watcher heartbeat (`> max(3 × pollInterval, heartbeatGrace)` / `HEARTBEAT_URL` dead-man's-switch overdue), block lag `≥ 25%` of `delay`, or no watcher configured. | Persistent red **"No Active Watcher — Timelock Only (Last checked: T ago, block #N)"** banner. On wallet open, the wallet performs a direct read-only RPC scan (`get_request_count`, pending `get_request`, `pending_delay`, `pending_guardian`, `guardian_escape`, `is_frozen`) so any transfer queued during the outage is surfaced immediately. | **None** — no background scoring, push alerts, or guardian auto-cancel. Protection reduces strictly to the on-chain `delay` window. | **All on-chain owner actions remain permissionlessly callable directly from the owner's account contract**: `cancel(id)` on suspicious requests, 1-tx `freeze()` while rotating compromised keys, `cancel_*_change()`, `cancel_guardian_escape()`, `trigger_guardian_escape(0)` to detach a dead guardian, plus normal `request_transfer` and `execute`. Funds are never bricked by an offline watcher. |
+
+To let wallet UIs render these states deterministically without coupling to the watcher's internal loop, the SDK health surface tracks a minimal `HealthSnapshot`: `state` (`'healthy' | 'degraded' | 'offline'`), `lastSyncedBlock`, `lastSyncedAt`, `lagSeconds`, `rpcMode` (`'primary' | 'fallback'`), `guardianStatus` (`'active' | 'no-key' | 'mismatch'`), `notifierOk`, and `feedOk`.
 
 ## Threats
 
@@ -40,7 +52,7 @@ The attacker holds a copy of the owner key and acts as the owner.
 | Attack | What happens |
 |---|---|
 | Request a transfer to the attacker | It waits for the delay. The watcher scores it (a new recipient, almost the whole balance, far above the usual amount, at 03:12 scores 95/100 in the tests), auto-cancels it if the owner opted in (with serialized nonces and backoff retries), and alerts the owner with a one-tap cancel. |
-| Split a drain into multiple transfers below 50% | `BALANCE_SHARE` sums other open pending transfers of the same token alongside the new request (cumulative balance share), and the velocity signal flags rapid bursts. |
+| Split a drain, warm up a dust address, or spam 1-wei requests | `BALANCE_SHARE` (`35% (+20) / 85% (+30)`) sums open pending transfers alongside rolling 24h executed outflows; `COLD_START_LARGE` flags `< 3`-sample vaults moving `≥ 30%`; `RECIPIENT_AMOUNT_JUMP` flags transfers `≥ 5×` the recipient's prior executed max (blocking 1-STRK dust-warming); and the sub-`0.1%` dust-spam auto-cancel guard plus 1-tx `freeze` stops guardian gas-drain griefing. |
 | Burst requests in one block to collide guardian nonces | `StarknetGuardian` serializes invocations with a monotonic local nonce tracker and resyncs once on nonce drift; failed auto-cancels also retry with backoff. |
 | Shorten the delay first | `propose_delay` itself waits the current delay. The watcher alerts and the guardian can cancel it with one tap. A pending decrease also raises the score of later transfers. |
 | Replace the guardian with their own | `propose_guardian` waits the current delay and the guardian can cancel it. Applying a normal guardian change also discards any stale pending escape. |
@@ -54,8 +66,10 @@ Residual risks:
   the attacker's. Ending it needs key rotation in the owner's account contract (account
   abstraction), which is outside the vault. On L1 this depends on the L1 account model.
 - **Watcher downtime longer than the delay.** If nobody watches, the delay protects nothing. Choose
-  a delay longer than any plausible outage (hours, not minutes); run the watcher where it is
-  monitored. The owner can still cancel from any wallet without the watcher.
+  a delay longer than any plausible outage (hours, not minutes), configure `HEARTBEAT_URL` dead-man's-switch
+  alerts so missed poll cycles surface immediately, and render
+  [monitoring health state](#monitoring-health--wallet-display-states) in the wallet UI. The owner can still
+  cancel or `freeze` directly from any wallet without the watcher.
 - **The owner approves the theft.** **It was me** does not whitelist anything, but if the attacker
   convinces the owner (social engineering) to ignore an alert, the transfer goes through.
 
@@ -63,11 +77,12 @@ Residual risks:
 
 The guardian key sits on the watcher host, so it is the easiest key to steal.
 
-- On the vault it can only call `cancel`, `cancel_delay_change` and `cancel_guardian_change`.
-  It cannot request, execute or redirect a transfer. Contract tests check each of these.
-- Worst case: the attacker cancels the owner's legitimate transfers and setting changes
-  (griefing). The owner replaces the guardian; if the stolen key blocks that too, the owner uses
-  the escape hatch (threat 3).
+- On the vault it can only call `cancel`, `cancel_delay_change`, `cancel_guardian_change`, `freeze`,
+  and `cancel_unfreeze`. It cannot request, execute or redirect a transfer. Contract tests check each of these.
+- Worst case: the attacker freezes the vault or cancels the owner's legitimate transfers and setting
+  changes (griefing). The owner replaces or removes the guardian (`propose_guardian` + `propose_unfreeze`);
+  if the stolen key blocks those too, completing `escape_guardian` replaces/removes the guardian and
+  automatically unfreezes the vault (threat 3), so a stolen guardian key can never lock funds forever.
 - The guardian account's own balance can be stolen. Keep only gas money on it.
 - The watcher refuses to start if the guardian address is the vault owner, so an owner key cannot
   be configured as the guardian by mistake.
@@ -112,11 +127,12 @@ the owner configured. Revoke a leaked token with @BotFather.
 
 ### 5. RPC returning wrong data
 
-The watcher sees the chain through one JSON-RPC provider.
+The watcher sees the chain through `STARKNET_RPC_URL` with automatic failover across `STARKNET_RPC_FALLBACK_URLS` on transport/HTTP errors (surfacing as `Degraded` in wallet health). At any instant, however, each read comes from a single active provider.
 
-- **Hidden events** (a faulty or malicious RPC): the watcher misses a request and does not alert.
-  This fails open, like downtime. Use a provider you trust or your own node; cross-checking a
-  second provider is on the roadmap.
+- **Hidden events** (a faulty or malicious active RPC): the watcher misses a request and does not alert.
+  `STARKNET_RPC_FALLBACK_URLS` protects against single-provider outages, not an active provider that silently
+  omits events while returning `200 OK`; simultaneous multi-provider cross-checking remains future work. Use a
+  provider you trust or your own node.
 - **Forged events or views:** false alerts, or a wrong score. A forged request can lead to a
   cancel of a real request id (griefing), never to a transfer: the guardian can only cancel, and
   the contract rejects cancels of requests that are not pending.
@@ -185,7 +201,7 @@ like a theft.
 | Supply chain | Two runtime dependencies (`starknet`, `@anthropic-ai/sdk`), exact versions and a lockfile, `npm ci` in CI, CI actions pinned to commit SHAs. `standardwebhooks` is pinned to 1.3.0 by an override to drop a dependency flagged by `npm audit`; the SDK's webhook helpers are not used. A malicious dependency could still read the guardian key: running the signer in a separate process is future work. |
 | Malicious token in the vault | `execute` sets the request to Executed before calling the token, and a failed transfer reverts everything. A token only controls its own balance. Off-chain, `decimals()` is bounded to `0..77` (preventing BigInt exponentiation DoS) and failed metadata reads are never cached. |
 | Sequencer timestamp drift | Small compared to delays of hours; the minimum delay is 60 seconds and should not be used in practice. |
-| Contract bugs | 40 tests including fuzzing; no upgrade path and no owner change, to keep the code small. Not audited yet: audit preparation is part of M3. |
+| Contract bugs | 45 Cairo tests including fuzzing (plus 131 watcher tests); no upgrade path and no owner change, to keep the code small. Not audited yet: audit preparation is part of M3. |
 
 ## Not covered
 
